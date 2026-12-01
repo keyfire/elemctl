@@ -22,6 +22,16 @@ Run `python scripts/changelog-link.py <number>` to add the link and rebuild
 the generated site pages. This updates both language editions and their mirrors
 together.
 
+## 2026-12-02 – 0.53.1
+
+### Fixed
+
+- **Reject unknown parameters in MCP tool calls.** Previously, the MCP server dropped
+  unrecognized keys and ran the handler with defaults, so a mistyped parameter failed later
+  without pointing to the cause. Now the server checks keys for core and plugin tools before
+  running the handler, naming unknown parameters, suggesting close matches and listing allowed
+  parameters.
+
 ## 2026-11-07 – 0.53.0
 
 ### Added

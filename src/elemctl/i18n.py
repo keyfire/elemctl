@@ -751,6 +751,40 @@ MESSAGES = {
         "ru": 'для MCP-сервера нужен extra: pip install "elemctl[mcp]"',
         "en": 'the MCP server needs the extra: pip install "elemctl[mcp]"',
     },
+    "mcp.unknown-arg": {
+        "ru": "инструмент '{tool}' не принимает параметр '{unknown}'. "
+              "Допустимые параметры: {allowed}",
+        "en": "tool '{tool}' does not accept parameter '{unknown}'. "
+              "Allowed parameters: {allowed}",
+    },
+    "mcp.unknown-arg-hint": {
+        "ru": "инструмент '{tool}' не принимает параметр '{unknown}'. "
+              "Возможно, имелся в виду '{suggestion}'. Допустимые параметры: {allowed}",
+        "en": "tool '{tool}' does not accept parameter '{unknown}'. "
+              "Did you mean '{suggestion}'? Allowed parameters: {allowed}",
+    },
+    "mcp.unknown-args": {
+        "ru": "инструмент '{tool}' не принимает параметры: {unknown}. "
+              "Допустимые параметры: {allowed}",
+        "en": "tool '{tool}' does not accept parameters: {unknown}. "
+              "Allowed parameters: {allowed}",
+    },
+    "mcp.unknown-args-hint": {
+        "ru": "инструмент '{tool}' не принимает параметры: {unknown}. "
+              "Возможные замены: {suggestions}. Допустимые параметры: {allowed}",
+        "en": "tool '{tool}' does not accept parameters: {unknown}. "
+              "Possible matches: {suggestions}. Allowed parameters: {allowed}",
+    },
+    "mcp.no-params-arg": {
+        "ru": "инструмент '{tool}' не принимает параметров; "
+              "передан неизвестный параметр '{unknown}'",
+        "en": "tool '{tool}' takes no parameters; unknown parameter '{unknown}'",
+    },
+    "mcp.no-params-args": {
+        "ru": "инструмент '{tool}' не принимает параметров; "
+              "переданы неизвестные параметры: {unknown}",
+        "en": "tool '{tool}' takes no parameters; unknown parameters: {unknown}",
+    },
     # -- plugins.py ---------------------------------------------------------------
     "plugins.entry-point-failed": {
         "ru": "точка расширения '{name}' группы {group} не загрузилась ({value}): {error}",
