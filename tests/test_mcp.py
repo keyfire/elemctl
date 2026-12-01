@@ -1790,3 +1790,265 @@ def test_mcp_deploy_checks_the_expected_target_before_building(monkeypatch, tmp_
     message = _root_elemctl_error_message(excinfo.value)
     assert "uri" in message and "https://app.test/other" in message
     assert target.upload_kwargs is None and target.apply_calls == []
+
+
+# --- Strict validation of unknown tool arguments ------------------------------------------
+
+
+@pytest.mark.parametrize("lang, hint_marker, allowed_marker", [
+    ("ru", "Возможно, имелся в виду 'app_id'", "Допустимые параметры: app_id, env_file"),
+    ("en", "Did you mean 'app_id'?", "Allowed parameters: app_id, env_file"),
+])
+def test_core_tool_rejects_mistyped_argument_with_suggestion(
+    monkeypatch, lang, hint_marker, allowed_marker
+):
+    from elemctl import i18n
+
+    called = []
+
+    class FakeClient:
+        def resolve_app_id(self, app_id):
+            called.append(app_id)
+            return app_id
+
+    server = _server_on(monkeypatch, FakeClient())
+    i18n.set_lang(lang)
+    try:
+        with pytest.raises(Exception) as excinfo:
+            asyncio.run(server.call_tool("get_app", {"app-id": "crm-dev"}))
+    finally:
+        i18n.set_lang("ru")
+
+    message = _root_elemctl_error_message(excinfo.value)
+    assert "get_app" in message
+    assert "'app-id'" in message
+    assert hint_marker in message
+    assert allowed_marker in message
+    assert called == []
+
+
+@pytest.mark.parametrize("lang, not_accepted, allowed_marker, absent_hint", [
+    ("ru", "не принимает параметр 'completely_foreign'", "Допустимые параметры:", "имелся в виду"),
+    ("en", "does not accept parameter 'completely_foreign'", "Allowed parameters:", "Did you mean"),
+])
+def test_core_tool_rejects_unrelated_unknown_argument_without_suggestion(
+    monkeypatch, lang, not_accepted, allowed_marker, absent_hint
+):
+    from elemctl import i18n
+
+    called = []
+
+    class FakeClient:
+        def list_apps_counted(self, **kwargs):
+            called.append(kwargs)
+            return {"items": [], "total": 0, "live": 0, "shown": 0}
+
+    server = _server_on(monkeypatch, FakeClient())
+    i18n.set_lang(lang)
+    try:
+        with pytest.raises(Exception) as excinfo:
+            asyncio.run(server.call_tool("list_apps", {"completely_foreign": True}))
+    finally:
+        i18n.set_lang("ru")
+
+    message = _root_elemctl_error_message(excinfo.value)
+    assert "list_apps" in message
+    assert not_accepted in message
+    assert allowed_marker in message
+    assert "include_deleted" in message
+    assert absent_hint not in message
+    assert called == []
+
+
+@pytest.mark.parametrize("lang, expected_single, expected_multi", [
+    (
+        "ru",
+        "инструмент 'debug_adapter' не принимает параметров; передан неизвестный параметр 'extra'",
+        "инструмент 'debug_adapter' не принимает параметров; переданы неизвестные параметры: alpha, beta",
+    ),
+    (
+        "en",
+        "tool 'debug_adapter' takes no parameters; unknown parameter 'extra'",
+        "tool 'debug_adapter' takes no parameters; unknown parameters: alpha, beta",
+    ),
+])
+def test_zero_parameter_tool_rejects_any_argument(lang, expected_single, expected_multi):
+    from elemctl import i18n
+
+    server = create_server()
+    i18n.set_lang(lang)
+    try:
+        with pytest.raises(Exception) as single_exc:
+            asyncio.run(server.call_tool("debug_adapter", {"extra": "value"}))
+        with pytest.raises(Exception) as multi_exc:
+            asyncio.run(server.call_tool("debug_adapter", {"beta": 2, "alpha": 1}))
+    finally:
+        i18n.set_lang("ru")
+
+    assert _root_elemctl_error_message(single_exc.value) == expected_single
+    assert _root_elemctl_error_message(multi_exc.value) == expected_multi
+
+
+@pytest.mark.parametrize("lang, hint_marker, allowed_marker", [
+    ("ru", "Возможно, имелся в виду 'page'", "Допустимые параметры: page, format, env_file"),
+    ("en", "Did you mean 'page'?", "Allowed parameters: page, format, env_file"),
+])
+def test_plugin_tool_rejects_mistyped_argument_before_handler(
+    monkeypatch, lang, hint_marker, allowed_marker
+):
+    """A plugin tool receiving page_id instead of page stops before the handler runs."""
+    from elemctl import i18n, plugins
+
+    called = []
+
+    def handler(context, page=None, format="text"):
+        called.append((page, format))
+        return {"page": page, "format": format}
+
+    server = _server_with(monkeypatch, _plugin_command(
+        name="wiki-get",
+        arguments=[
+            plugins.Argument("page", required=True, cli_alias="--page"),
+            plugins.Argument("--format", default="text"),
+        ],
+        handler=handler,
+    ))
+    i18n.set_lang(lang)
+    try:
+        with pytest.raises(Exception) as excinfo:
+            asyncio.run(server.call_tool("wiki_get", {"page_id": "123"}))
+    finally:
+        i18n.set_lang("ru")
+
+    message = _root_elemctl_error_message(excinfo.value)
+    assert "wiki_get" in message
+    assert "'page_id'" in message
+    assert hint_marker in message
+    assert allowed_marker in message
+    assert called == []
+
+
+@pytest.mark.parametrize("lang, header_marker, hints_marker, allowed_marker", [
+    ("ru", "не принимает параметры: page_id, zzz", "Возможные замены: page_id -> page", "Допустимые параметры: page, env_file"),
+    ("en", "does not accept parameters: page_id, zzz", "Possible matches: page_id -> page", "Allowed parameters: page, env_file"),
+])
+def test_plugin_tool_rejects_multiple_unknown_arguments_with_partial_hints(
+    monkeypatch, lang, header_marker, hints_marker, allowed_marker
+):
+    from elemctl import i18n, plugins
+
+    called = []
+    server = _server_with(monkeypatch, _plugin_command(
+        name="wiki-get",
+        arguments=[plugins.Argument("page", required=True, cli_alias="--page")],
+        handler=lambda context, page=None: called.append(page) or {"page": page},
+    ))
+    i18n.set_lang(lang)
+    try:
+        with pytest.raises(Exception) as excinfo:
+            asyncio.run(server.call_tool("wiki_get", {"zzz": "x", "page_id": "123"}))
+    finally:
+        i18n.set_lang("ru")
+
+    message = _root_elemctl_error_message(excinfo.value)
+    assert header_marker in message
+    assert hints_marker in message
+    assert allowed_marker in message
+    assert called == []
+
+
+@pytest.mark.parametrize("lang, header_marker, absent_hint", [
+    ("ru", "не принимает параметры: alpha, beta", "Возможные замены"),
+    ("en", "does not accept parameters: alpha, beta", "Possible matches"),
+])
+def test_plugin_tool_rejects_multiple_unrelated_arguments_without_hints(
+    monkeypatch, lang, header_marker, absent_hint
+):
+    from elemctl import i18n, plugins
+
+    server = _server_with(monkeypatch, _plugin_command(
+        name="wiki-get",
+        arguments=[plugins.Argument("page", required=True)],
+        handler=lambda context, page=None: {"page": page},
+    ))
+    i18n.set_lang(lang)
+    try:
+        with pytest.raises(Exception) as excinfo:
+            asyncio.run(server.call_tool("wiki_get", {"beta": 2, "alpha": 1}))
+    finally:
+        i18n.set_lang("ru")
+
+    message = _root_elemctl_error_message(excinfo.value)
+    assert header_marker in message
+    assert absent_hint not in message
+
+
+def test_valid_calls_with_core_and_plugin_schema_options_still_succeed(monkeypatch):
+    """Valid parameters, including plugin options with aliases and multiple values, pass."""
+    from elemctl import plugins
+
+    class FakeClient:
+        config = None
+
+        def resolve_app_id(self, app_id):
+            return app_id
+
+        def get_app(self, app_id):
+            return {"id": app_id, "name": "crm-dev", "status": "Running"}
+
+        def list_assemblies(self, project_id):
+            return []
+
+    server = _server_on(monkeypatch, FakeClient())
+    core_result = asyncio.run(server.call_tool("get_app", {"app_id": "app-1", "env_file": ""}))
+    core_payload = json.loads(call_result_content(core_result)[0].text)
+    assert core_payload["id"] == "app-1"
+
+    plugin_server = _server_with(monkeypatch, _plugin_command(
+        name="wiki-export",
+        arguments=[
+            plugins.Argument("page", required=True, cli_alias="--page"),
+            plugins.Argument("--out", default="", cli_prefix_alias="--report"),
+            plugins.Argument("--tag", multiple=True),
+        ],
+        handler=lambda context, **values: values,
+    ))
+    plugin_result = asyncio.run(plugin_server.call_tool(
+        "wiki_export", {"page": "123", "out": "report.md", "tag": ["a", "b"], "env_file": ""}
+    ))
+    plugin_payload = json.loads(call_result_content(plugin_result)[0].text)
+    assert plugin_payload == {"page": "123", "out": "report.md", "tag": ["a", "b"], "log": []}
+
+
+def test_unknown_tool_name_still_reports_unknown_tool():
+    server = create_server()
+    with pytest.raises(Exception, match="no_such_tool"):
+        asyncio.run(server.call_tool("no_such_tool", {"anything": 1}))
+
+
+def test_protocol_call_tool_returns_error_result_for_unknown_argument(monkeypatch):
+    """Over the MCP protocol, an unknown argument returns an error result with our message."""
+    import mcp.types as mcp_types
+
+    from elemctl import plugins
+
+    server = _server_with(monkeypatch, _plugin_command(
+        name="wiki-get",
+        arguments=[plugins.Argument("page", required=True, cli_alias="--page")],
+        handler=lambda context, page=None: {"page": page},
+    ))
+    lowlevel = getattr(server, "_mcp_server", None)
+    handlers = getattr(lowlevel, "request_handlers", None) or {}
+    handler = handlers.get(mcp_types.CallToolRequest)
+    if handler is None:
+        pytest.skip("lowlevel CallToolRequest handler is not exposed on this mcp version")
+
+    req = mcp_types.CallToolRequest(
+        method="tools/call",
+        params=mcp_types.CallToolRequestParams(name="wiki_get", arguments={"page_id": "123"}),
+    )
+    response = asyncio.run(handler(req))
+    result = getattr(response, "root", response)
+    assert getattr(result, "isError", getattr(result, "is_error", False)) is True
+    text = call_result_content(result)[0].text
+    assert "page_id" in text and "page" in text
