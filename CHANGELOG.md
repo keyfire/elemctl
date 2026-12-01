@@ -24,7 +24,7 @@ together.
   unrecognized keys and ran the handler with defaults, so a mistyped parameter failed later
   without pointing to the cause. Now the server checks keys for core and plugin tools before
   running the handler, naming unknown parameters, suggesting close matches and listing allowed
-  parameters.
+  parameters. ([#64](https://github.com/keyfire/elemctl/pull/64))
 
 ## 2026-11-07 – 0.53.0
 
