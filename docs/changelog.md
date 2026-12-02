@@ -30,6 +30,7 @@ together.
   identifier as a JSON number failed validation on string parameters, including plugin commands
   and core tools. Now the server converts plain integers to strings before running the handler,
   including inside string arrays, while still rejecting booleans, floats and unknown parameters.
+  ([#65](https://github.com/keyfire/elemctl/pull/65))
 
 - **Reject unknown parameters in MCP tool calls.** Previously, the MCP server dropped
   unrecognized keys and ran the handler with defaults, so a mistyped parameter failed later
