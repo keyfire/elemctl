@@ -16,9 +16,14 @@ Run `python scripts/changelog-link.py <number>` to add the link and rebuild
 the generated site pages. This updates both language editions and their mirrors
 together.
 
-## 2026-12-02 – 0.53.1
+## 2026-12-02 – 0.53.1, 0.53.2
 
 ### Fixed
+
+- **Accept integer IDs for string parameters in MCP tool calls.** Previously, passing a numeric
+  identifier as a JSON number failed validation on string parameters, including plugin commands
+  and core tools. Now the server converts plain integers to strings before running the handler,
+  including inside string arrays, while still rejecting booleans, floats and unknown parameters.
 
 - **Reject unknown parameters in MCP tool calls.** Previously, the MCP server dropped
   unrecognized keys and ran the handler with defaults, so a mistyped parameter failed later

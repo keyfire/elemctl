@@ -1141,16 +1141,22 @@ def _plugin_tool(command, client_for_env):
     return tool
 
 
+def _tool_schema(tool) -> dict | None:
+    """Return the JSON input schema dict of a registered tool, or None."""
+    schema = getattr(tool, "parameters", None)
+    if schema is None:
+        schema = tool_input_schema(tool)
+    return schema if isinstance(schema, dict) else None
+
+
 def _tool_allowed_parameters(tool) -> tuple[str, ...] | None:
     """Allowed parameter names declared in a registered tool's input schema.
 
     Returns a tuple of names (empty for a zero-parameter tool), or None when the
     tool exposes no closed object schema (for example, additionalProperties=True).
     """
-    schema = getattr(tool, "parameters", None)
+    schema = _tool_schema(tool)
     if schema is None:
-        schema = tool_input_schema(tool)
-    if not isinstance(schema, dict):
         return None
     if schema.get("additionalProperties") is True:
         return None
@@ -1158,6 +1164,90 @@ def _tool_allowed_parameters(tool) -> tuple[str, ...] | None:
     if isinstance(properties, dict):
         return tuple(properties)
     return None
+
+
+def _is_plain_int(value) -> bool:
+    """True for integers only: excludes bool, which subclasses int in Python."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _schema_accepts_type(schema: dict, types: tuple[str, ...]) -> bool:
+    """Whether a JSON schema (including anyOf/oneOf unions) allows any of the given types."""
+    schema_type = schema.get("type")
+    if schema_type in types:
+        return True
+    if isinstance(schema_type, list) and any(item in types for item in schema_type):
+        return True
+    for key in ("anyOf", "oneOf"):
+        variants = schema.get(key)
+        if isinstance(variants, list) and any(
+            isinstance(variant, dict) and _schema_accepts_type(variant, types)
+            for variant in variants
+        ):
+            return True
+    return False
+
+
+def _array_item_schemas(schema: dict) -> list[dict]:
+    """Item schemas declared for array branches of a parameter schema."""
+    items: list[dict] = []
+    schema_type = schema.get("type")
+    if schema_type == "array" or (isinstance(schema_type, list) and "array" in schema_type):
+        item_schema = schema.get("items")
+        if isinstance(item_schema, dict):
+            items.append(item_schema)
+    for key in ("anyOf", "oneOf"):
+        variants = schema.get(key)
+        if isinstance(variants, list):
+            for variant in variants:
+                if isinstance(variant, dict):
+                    items.extend(_array_item_schemas(variant))
+    return items
+
+
+def _coerce_value_for_schema(value, schema: dict):
+    """Coerce plain integers to strings where the parameter schema expects strings.
+
+    Booleans and floats are left untouched so validation rejects them as before.
+    Parameters whose schema already accepts integers or numbers keep integers as-is.
+    """
+    if _is_plain_int(value):
+        if (
+            _schema_accepts_type(schema, ("string",))
+            and not _schema_accepts_type(schema, ("integer", "number"))
+        ):
+            return str(value)
+        return value
+    if isinstance(value, list) and any(_is_plain_int(item) for item in value):
+        item_schemas = _array_item_schemas(schema)
+        if (
+            item_schemas
+            and any(_schema_accepts_type(item, ("string",)) for item in item_schemas)
+            and not any(_schema_accepts_type(item, ("integer", "number")) for item in item_schemas)
+        ):
+            return [str(item) if _is_plain_int(item) else item for item in value]
+    return value
+
+
+def _coerce_tool_arguments(tool, arguments: dict) -> dict:
+    """Return a copy of arguments with plain ints normalized to str for string parameters."""
+    schema = _tool_schema(tool)
+    if schema is None:
+        return arguments
+    properties = schema.get("properties")
+    if not isinstance(properties, dict):
+        return arguments
+    coerced = None
+    for key, value in arguments.items():
+        prop_schema = properties.get(key)
+        if not isinstance(prop_schema, dict):
+            continue
+        new_value = _coerce_value_for_schema(value, prop_schema)
+        if new_value is not value:
+            if coerced is None:
+                coerced = dict(arguments)
+            coerced[key] = new_value
+    return arguments if coerced is None else coerced
 
 
 def _suggest_parameter(name: str, allowed: tuple[str, ...]) -> str | None:
@@ -1254,7 +1344,7 @@ def _lookup_tool(manager, name: str):
 
 
 def _install_strict_arguments(server) -> None:
-    """Wrap tool dispatch so unknown parameter names are rejected before validation.
+    """Wrap tool dispatch to reject unknown keys and coerce int IDs for string parameters.
 
     Intercepting _tool_manager.call_tool covers both direct server.call_tool()
     invocations and protocol CallToolRequest handlers on both majors of the mcp
@@ -1271,6 +1361,7 @@ def _install_strict_arguments(server) -> None:
             tool = _lookup_tool(manager, name)
             if tool is not None:
                 _validate_tool_arguments(name, arguments, _tool_allowed_parameters(tool))
+                arguments = _coerce_tool_arguments(tool, arguments)
         return await original(name, arguments, *args, **kwargs)
 
     manager.call_tool = strict_call_tool

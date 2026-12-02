@@ -2052,3 +2052,277 @@ def test_protocol_call_tool_returns_error_result_for_unknown_argument(monkeypatc
     assert getattr(result, "isError", getattr(result, "is_error", False)) is True
     text = call_result_content(result)[0].text
     assert "page_id" in text and "page" in text
+
+
+# --- Soft int -> str coercion for string tool arguments -----------------------------------
+
+
+def test_plugin_string_argument_coerces_integer_to_string(monkeypatch):
+    """Numeric IDs passed as JSON integers normalize to str for string plugin arguments."""
+    from elemctl import plugins
+
+    received = []
+
+    def handler(context, item=None, page="", retries=1):
+        received.append((item, type(item), page, type(page), retries, type(retries)))
+        return {"item": item, "page": page, "retries": retries}
+
+    server = _server_with(monkeypatch, _plugin_command(
+        name="review-get",
+        arguments=[
+            plugins.Argument("item", required=True),
+            plugins.Argument("--page", default=""),
+            plugins.Argument("--retries", type=int, default=1),
+        ],
+        handler=handler,
+    ))
+
+    caller_args = {"item": 5209, "page": 150613915, "retries": 3}
+    result = asyncio.run(server.call_tool("review_get", caller_args))
+    payload = json.loads(call_result_content(result)[0].text)
+
+    assert payload == {"item": "5209", "page": "150613915", "retries": 3, "log": []}
+    assert received == [("5209", str, "150613915", str, 3, int)]
+    assert caller_args == {"item": 5209, "page": 150613915, "retries": 3}
+
+    edge_result = asyncio.run(server.call_tool("review_get", {"item": 0, "page": -7}))
+    edge_payload = json.loads(call_result_content(edge_result)[0].text)
+    assert edge_payload == {"item": "0", "page": "-7", "retries": 1, "log": []}
+
+
+def test_plugin_multiple_string_argument_coerces_integer_items(monkeypatch):
+    """A multiple=True string argument normalizes integer elements while keeping int arrays intact."""
+    from elemctl import plugins
+
+    received = []
+
+    def handler(context, tag=None, line=None):
+        received.append((tag, [type(v) for v in tag], line, [type(v) for v in line]))
+        return {"tag": tag, "line": line}
+
+    server = _server_with(monkeypatch, _plugin_command(
+        name="wiki-tag",
+        arguments=[
+            plugins.Argument("--tag", multiple=True),
+            plugins.Argument("--line", type=int, multiple=True),
+        ],
+        handler=handler,
+    ))
+
+    result = asyncio.run(
+        server.call_tool("wiki_tag", {"tag": [5209, "draft", 0], "line": [10, 20]})
+    )
+    payload = json.loads(call_result_content(result)[0].text)
+
+    assert payload == {"tag": ["5209", "draft", "0"], "line": [10, 20], "log": []}
+    assert received == [
+        (["5209", "draft", "0"], [str, str, str], [10, 20], [int, int])
+    ]
+
+    with pytest.raises(Exception):
+        asyncio.run(server.call_tool("wiki_tag", {"tag": 5209}))
+
+
+@pytest.mark.parametrize("bad_value", [True, False, 3.14])
+def test_plugin_string_coercion_rejects_booleans_and_floats(monkeypatch, bad_value):
+    """bool subclasses int in Python, so True/False must never turn into 'True'/'False'."""
+    from elemctl import plugins
+
+    called = []
+
+    def handler(context, item=None, tag=None):
+        called.append((item, tag))
+        return {"item": item, "tag": tag}
+
+    server = _server_with(monkeypatch, _plugin_command(
+        name="review-get",
+        arguments=[
+            plugins.Argument("item", required=True),
+            plugins.Argument("--tag", multiple=True),
+        ],
+        handler=handler,
+    ))
+
+    with pytest.raises(Exception):
+        asyncio.run(server.call_tool("review_get", {"item": bad_value}))
+    with pytest.raises(Exception):
+        asyncio.run(server.call_tool("review_get", {"item": "5209", "tag": [1, bad_value]}))
+    assert called == []
+
+
+@pytest.mark.parametrize("bad_value", [True, False, 1.5])
+def test_core_string_coercion_rejects_booleans_and_floats(monkeypatch, bad_value):
+    called = []
+
+    class FakeClient:
+        def resolve_app_id(self, app_id):
+            called.append(app_id)
+            return app_id
+
+        def get_app(self, app_id):
+            return {"id": app_id}
+
+    server = _server_on(monkeypatch, FakeClient())
+    with pytest.raises(Exception):
+        asyncio.run(server.call_tool("get_app", {"app_id": bad_value}))
+    assert called == []
+
+
+def test_core_tools_coerce_integer_ids_to_strings(monkeypatch):
+    """Core MCP tools accept integer IDs for string parameters while preserving integer parameters."""
+    calls = []
+
+    class FakeClient:
+        def resolve_app_id(self, app_id):
+            calls.append(("resolve_app_id", app_id, type(app_id)))
+            return app_id
+
+        def get_app(self, app_id):
+            return {"id": app_id, "name": "demo"}
+
+        def start_app(self, app_id):
+            calls.append(("start_app", app_id, type(app_id)))
+            return {"ok": True, "app-id": app_id}
+
+        def stop_app(self, app_id):
+            calls.append(("stop_app", app_id, type(app_id)))
+            return {"ok": True, "app-id": app_id}
+
+        def delete_app(self, app_id):
+            calls.append(("delete_app", app_id, type(app_id)))
+            return {"deleted": True, "app-id": app_id}
+
+        def get_assembly(self, project_id, version):
+            calls.append(("get_assembly", project_id, type(project_id), version, type(version)))
+            return {"id": "asm-42", "assembly-version": version}
+
+    server = _server_on(monkeypatch, FakeClient())
+    verify_calls = _stub_mcp_verify(monkeypatch, ok=True)
+
+    asyncio.run(server.call_tool("get_app", {"app_id": 5209}))
+    asyncio.run(server.call_tool("start_app", {"app_id": 5209}))
+    asyncio.run(server.call_tool("stop_app", {"app_id": 5209}))
+    asyncio.run(server.call_tool("delete_app", {"app_id": 5209}))
+    asyncio.run(server.call_tool("get_build", {"project_id": 101, "version": 42}))
+    asyncio.run(server.call_tool("verify_deploy", {
+        "app_id": 5209,
+        "expected_version": 42,
+        "expected_assembly_id": 9001,
+        "since_minutes": 15,
+    }))
+
+    assert ("resolve_app_id", "5209", str) in calls
+    assert ("start_app", "5209", str) in calls
+    assert ("stop_app", "5209", str) in calls
+    assert ("delete_app", "5209", str) in calls
+    assert ("get_assembly", "101", str, "42", str) in calls
+    assert verify_calls[0][0] == "5209"
+    assert verify_calls[0][1]["expected_version"] == "42"
+    assert verify_calls[0][1]["expected_assembly_id"] == "9001"
+
+
+def test_core_union_string_or_list_tools_coerce_integers(monkeypatch):
+    """Core tools taking str | list[str] normalize both single ints and int elements in lists."""
+    from elemctl import mcp_server
+
+    single_cleanups = []
+    batch_cleanups = []
+    token_calls = []
+
+    class Report:
+        def to_dict(self):
+            return {"ok": True}
+
+    def fake_cleanup_probe(target, app, log=None):
+        single_cleanups.append((app, type(app)))
+        return Report()
+
+    def fake_cleanup_probes(target, apps, log=None):
+        batch_cleanups.append((apps, [type(v) for v in apps]))
+        return {"ok": True, "cleanups": []}
+
+    class FakeClient:
+        def resolve_app_id(self, app_id):
+            return app_id
+
+        def token_access(self, app_id, user="", enabled=None):
+            token_calls.append(("single", app_id, type(app_id), user, type(user)))
+            return {"ok": True}
+
+    def fake_token_access_each(target, app_id, users, enabled=None):
+        token_calls.append(("batch", app_id, type(app_id), users, [type(v) for v in users]))
+        return {"ok": True, "users": []}
+
+    monkeypatch.setattr(mcp_server, "cleanup_probe", fake_cleanup_probe)
+    monkeypatch.setattr(mcp_server, "cleanup_probes", fake_cleanup_probes)
+    monkeypatch.setattr(mcp_server, "token_access_each", fake_token_access_each)
+    server = _server_on(monkeypatch, FakeClient())
+
+    asyncio.run(server.call_tool("probe_cleanup", {"app_id": 5209}))
+    asyncio.run(server.call_tool("probe_cleanup", {"app_id": [5209, "probe-2"]}))
+    with pytest.raises(Exception):
+        asyncio.run(server.call_tool("probe_cleanup", {"app_id": [5209, True]}))
+
+    asyncio.run(server.call_tool("token_access", {"app_id": 5209, "user": 1001}))
+    asyncio.run(server.call_tool("token_access", {"app_id": 5209, "user": [1001, "alice"]}))
+
+    assert single_cleanups == [("5209", str)]
+    assert batch_cleanups == [(["5209", "probe-2"], [str, str])]
+    assert token_calls == [
+        ("single", "5209", str, "1001", str),
+        ("batch", "5209", str, ["1001", "alice"], [str, str]),
+    ]
+
+
+def test_unknown_arguments_still_rejected_with_integer_values(monkeypatch):
+    """Unknown parameter validation runs before coercion and keeps rejecting mistyped keys."""
+    from elemctl import plugins
+
+    server = _server_with(monkeypatch, _plugin_command(
+        name="wiki-get",
+        arguments=[plugins.Argument("page", required=True)],
+        handler=lambda context, page=None: {"page": page},
+    ))
+
+    with pytest.raises(Exception) as core_exc:
+        asyncio.run(server.call_tool("get_app", {"app-id": 5209}))
+    assert "app_id" in _root_elemctl_error_message(core_exc.value)
+
+    with pytest.raises(Exception) as plugin_exc:
+        asyncio.run(server.call_tool("wiki_get", {"page_id": 150613915}))
+    assert "page" in _root_elemctl_error_message(plugin_exc.value)
+
+
+def test_protocol_call_tool_coerces_integer_and_rejects_boolean(monkeypatch):
+    """Over the MCP protocol, integer IDs succeed as strings while booleans still return an error."""
+    import mcp.types as mcp_types
+
+    from elemctl import plugins
+
+    server = _server_with(monkeypatch, _plugin_command(
+        name="wiki-get",
+        arguments=[plugins.Argument("page", required=True)],
+        handler=lambda context, page=None: {"page": page},
+    ))
+    lowlevel = getattr(server, "_mcp_server", None)
+    handlers = getattr(lowlevel, "request_handlers", None) or {}
+    handler = handlers.get(mcp_types.CallToolRequest)
+    if handler is None:
+        pytest.skip("lowlevel CallToolRequest handler is not exposed on this mcp version")
+
+    ok_req = mcp_types.CallToolRequest(
+        method="tools/call",
+        params=mcp_types.CallToolRequestParams(name="wiki_get", arguments={"page": 150613915}),
+    )
+    ok_response = asyncio.run(handler(ok_req))
+    ok_result = getattr(ok_response, "root", ok_response)
+    assert getattr(ok_result, "isError", getattr(ok_result, "is_error", False)) is False
+    assert json.loads(call_result_content(ok_result)[0].text) == {"page": "150613915", "log": []}
+
+    bad_req = mcp_types.CallToolRequest(
+        method="tools/call",
+        params=mcp_types.CallToolRequestParams(name="wiki_get", arguments={"page": True}),
+    )
+    bad_response = asyncio.run(handler(bad_req))
+    bad_result = getattr(bad_response, "root", bad_response)
+    assert getattr(bad_result, "isError", getattr(bad_result, "is_error", False)) is True
