@@ -1206,17 +1206,35 @@ def _array_item_schemas(schema: dict) -> list[dict]:
 
 
 def _coerce_value_for_schema(value, schema: dict):
-    """Coerce plain integers to strings where the parameter schema expects strings.
+    """Coerce scalar values where the parameter schema expects strings or arrays.
 
-    Booleans and floats are left untouched so validation rejects them as before.
-    Parameters whose schema already accepts integers or numbers keep integers as-is.
+    - Plain integers normalize to strings when the schema expects strings (and not
+      integers/numbers), both for scalar parameters and inside arrays.
+    - A single string or plain integer wraps into a one-element list when the schema
+      expects an array of matching elements and does not accept that scalar directly
+      (keeping int -> str for string arrays).
+    - Booleans, floats, None, dicts, and union parameters that already allow the
+      scalar type are left untouched so validation handles them as before.
     """
+    if isinstance(value, str):
+        if not _schema_accepts_type(schema, ("string",)):
+            item_schemas = _array_item_schemas(schema)
+            if item_schemas and any(
+                _schema_accepts_type(item, ("string",)) for item in item_schemas
+            ):
+                return [value]
+        return value
     if _is_plain_int(value):
-        if (
-            _schema_accepts_type(schema, ("string",))
-            and not _schema_accepts_type(schema, ("integer", "number"))
-        ):
+        if _schema_accepts_type(schema, ("integer", "number")):
+            return value
+        if _schema_accepts_type(schema, ("string",)):
             return str(value)
+        item_schemas = _array_item_schemas(schema)
+        if item_schemas:
+            if any(_schema_accepts_type(item, ("integer", "number")) for item in item_schemas):
+                return [value]
+            if any(_schema_accepts_type(item, ("string",)) for item in item_schemas):
+                return [str(value)]
         return value
     if isinstance(value, list) and any(_is_plain_int(item) for item in value):
         item_schemas = _array_item_schemas(schema)
@@ -1230,7 +1248,7 @@ def _coerce_value_for_schema(value, schema: dict):
 
 
 def _coerce_tool_arguments(tool, arguments: dict) -> dict:
-    """Return a copy of arguments with plain ints normalized to str for string parameters."""
+    """Return a copy of arguments with scalar values normalized to match the tool schema."""
     schema = _tool_schema(tool)
     if schema is None:
         return arguments
@@ -1344,7 +1362,7 @@ def _lookup_tool(manager, name: str):
 
 
 def _install_strict_arguments(server) -> None:
-    """Wrap tool dispatch to reject unknown keys and coerce int IDs for string parameters.
+    """Wrap tool dispatch to reject unknown keys and coerce compatible scalar arguments.
 
     Intercepting _tool_manager.call_tool covers both direct server.call_tool()
     invocations and protocol CallToolRequest handlers on both majors of the mcp

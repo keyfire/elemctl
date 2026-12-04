@@ -18,7 +18,7 @@ from .errors import (
     TransportError,
 )
 
-__version__ = "0.53.2"
+__version__ = "0.53.3"
 
 __all__ = [
     "ApiError",

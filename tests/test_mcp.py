@@ -2119,9 +2119,6 @@ def test_plugin_multiple_string_argument_coerces_integer_items(monkeypatch):
         (["5209", "draft", "0"], [str, str, str], [10, 20], [int, int])
     ]
 
-    with pytest.raises(Exception):
-        asyncio.run(server.call_tool("wiki_tag", {"tag": 5209}))
-
 
 @pytest.mark.parametrize("bad_value", [True, False, 3.14])
 def test_plugin_string_coercion_rejects_booleans_and_floats(monkeypatch, bad_value):
@@ -2326,3 +2323,263 @@ def test_protocol_call_tool_coerces_integer_and_rejects_boolean(monkeypatch):
     bad_response = asyncio.run(handler(bad_req))
     bad_result = getattr(bad_response, "root", bad_response)
     assert getattr(bad_result, "isError", getattr(bad_result, "is_error", False)) is True
+
+
+# --- Soft scalar -> [value] coercion for array tool arguments -----------------------------
+
+
+def test_plugin_multiple_argument_wraps_scalar_into_list(monkeypatch):
+    """A multiple=True plugin parameter wraps a single str or int into a one-element list."""
+    from elemctl import plugins
+
+    received = []
+
+    def handler(context, pattern=None, line=None, weight=None):
+        received.append((
+            pattern, [type(v) for v in pattern],
+            line, [type(v) for v in line],
+            weight, [type(v) for v in weight],
+        ))
+        return {"pattern": pattern, "line": line, "weight": weight}
+
+    server = _server_with(monkeypatch, _plugin_command(
+        name="log-search",
+        arguments=[
+            plugins.Argument("--pattern", multiple=True),
+            plugins.Argument("--line", type=int, multiple=True),
+            plugins.Argument("--weight", type=float, multiple=True),
+        ],
+        handler=handler,
+    ))
+
+    caller_args = {"pattern": "ERROR", "line": 42, "weight": 3}
+    result = asyncio.run(server.call_tool("log_search", caller_args))
+    payload = json.loads(call_result_content(result)[0].text)
+    assert payload == {"pattern": ["ERROR"], "line": [42], "weight": [3.0], "log": []}
+    assert caller_args == {"pattern": "ERROR", "line": 42, "weight": 3}
+
+    int_str_result = asyncio.run(server.call_tool("log_search", {"pattern": 5209}))
+    assert json.loads(call_result_content(int_str_result)[0].text) == {
+        "pattern": ["5209"], "line": [], "weight": [], "log": []
+    }
+
+    zero_result = asyncio.run(server.call_tool("log_search", {"pattern": 0, "line": -7}))
+    assert json.loads(call_result_content(zero_result)[0].text) == {
+        "pattern": ["0"], "line": [-7], "weight": [], "log": []
+    }
+
+    empty_str_result = asyncio.run(server.call_tool("log_search", {"pattern": ""}))
+    assert json.loads(call_result_content(empty_str_result)[0].text) == {
+        "pattern": [""], "line": [], "weight": [], "log": []
+    }
+
+    list_result = asyncio.run(
+        server.call_tool("log_search", {"pattern": ["ERROR", "WARN"], "line": [10, 20]})
+    )
+    assert json.loads(call_result_content(list_result)[0].text) == {
+        "pattern": ["ERROR", "WARN"], "line": [10, 20], "weight": [], "log": []
+    }
+
+    assert received[0][:4] == (["ERROR"], [str], [42], [int])
+    assert received[1][:2] == (["5209"], [str])
+    assert received[2][:4] == (["0"], [str], [-7], [int])
+    assert received[3][:2] == ([""], [str])
+    assert received[4][:4] == (["ERROR", "WARN"], [str, str], [10, 20], [int, int])
+
+
+@pytest.mark.parametrize(
+    ("param", "bad_value"),
+    [
+        ("pattern", True),
+        ("pattern", False),
+        ("pattern", None),
+        ("pattern", {"match": "ERROR"}),
+        ("pattern", 3.14),
+        ("line", "42"),
+        ("line", True),
+        ("line", False),
+        ("line", None),
+        ("line", {"line": 42}),
+        ("line", 3.14),
+    ],
+)
+def test_plugin_multiple_argument_rejects_incompatible_scalars(monkeypatch, param, bad_value):
+    """Booleans, floats, None, dicts, and mismatched scalars are never wrapped into lists."""
+    from elemctl import plugins
+
+    called = []
+
+    def handler(context, pattern=None, line=None):
+        called.append((pattern, line))
+        return {"pattern": pattern, "line": line}
+
+    server = _server_with(monkeypatch, _plugin_command(
+        name="log-search",
+        arguments=[
+            plugins.Argument("--pattern", multiple=True),
+            plugins.Argument("--line", type=int, multiple=True),
+        ],
+        handler=handler,
+    ))
+
+    with pytest.raises(Exception):
+        asyncio.run(server.call_tool("log_search", {param: bad_value}))
+    assert called == []
+
+
+def test_core_union_string_or_list_keeps_string_scalars_unwrapped(monkeypatch):
+    """Union str | list[str] parameters keep single strings as strings, never wrapping them."""
+    from elemctl import mcp_server
+
+    single_cleanups = []
+    batch_cleanups = []
+    token_calls = []
+
+    class Report:
+        def to_dict(self):
+            return {"ok": True}
+
+    def fake_cleanup_probe(target, app, log=None):
+        single_cleanups.append((app, type(app)))
+        return Report()
+
+    def fake_cleanup_probes(target, apps, log=None):
+        batch_cleanups.append((apps, [type(v) for v in apps]))
+        return {"ok": True, "cleanups": []}
+
+    class FakeClient:
+        def resolve_app_id(self, app_id):
+            return app_id
+
+        def token_access(self, app_id, user="", enabled=None):
+            token_calls.append(("single", app_id, type(app_id), user, type(user)))
+            return {"ok": True}
+
+    def fake_token_access_each(target, app_id, users, enabled=None):
+        token_calls.append(("batch", app_id, type(app_id), users, [type(v) for v in users]))
+        return {"ok": True, "users": []}
+
+    monkeypatch.setattr(mcp_server, "cleanup_probe", fake_cleanup_probe)
+    monkeypatch.setattr(mcp_server, "cleanup_probes", fake_cleanup_probes)
+    monkeypatch.setattr(mcp_server, "token_access_each", fake_token_access_each)
+    server = _server_on(monkeypatch, FakeClient())
+
+    asyncio.run(server.call_tool("probe_cleanup", {"app_id": "probe-1"}))
+    asyncio.run(server.call_tool("probe_cleanup", {"app_id": ["probe-1", "probe-2"]}))
+    asyncio.run(server.call_tool("token_access", {"app_id": "app-1", "user": "alice"}))
+    asyncio.run(server.call_tool("token_access", {"app_id": "app-1", "user": ["alice", "bob"]}))
+
+    assert single_cleanups == [("probe-1", str)]
+    assert batch_cleanups == [(["probe-1", "probe-2"], [str, str])]
+    assert token_calls == [
+        ("single", "app-1", str, "alice", str),
+        ("batch", "app-1", str, ["alice", "bob"], [str, str]),
+    ]
+
+
+def test_coerce_value_for_schema_scalar_to_array_matrix():
+    """Direct schema matrix for scalar-to-array coercion, unions, and refusal cases."""
+    from elemctl.mcp_server import _coerce_value_for_schema
+
+    str_array = {"type": "array", "items": {"type": "string"}}
+    int_array = {"type": "array", "items": {"type": "integer"}}
+    num_array = {"type": "array", "items": {"type": "number"}}
+    nullable_str_array = {"anyOf": [str_array, {"type": "null"}]}
+    str_or_str_array = {"anyOf": [{"type": "string"}, str_array]}
+    int_or_int_array = {"anyOf": [{"type": "integer"}, int_array]}
+    int_or_str_array = {"anyOf": [{"type": "integer"}, str_array]}
+    mixed_item_array = {
+        "type": "array",
+        "items": {"anyOf": [{"type": "string"}, {"type": "integer"}]},
+    }
+    untyped_array = {"type": "array"}
+    obj_array = {"type": "array", "items": {"type": "object"}}
+    bool_array = {"type": "array", "items": {"type": "boolean"}}
+
+    # array[string]
+    assert _coerce_value_for_schema("err", str_array) == ["err"]
+    assert _coerce_value_for_schema(42, str_array) == ["42"]
+    assert _coerce_value_for_schema(["err"], str_array) == ["err"]
+    assert _coerce_value_for_schema([42, "err"], str_array) == ["42", "err"]
+    for untouched in (True, False, None, {"k": "v"}, 3.14):
+        assert _coerce_value_for_schema(untouched, str_array) is untouched
+
+    # array[integer] and array[number]
+    int_wrapped = _coerce_value_for_schema(42, int_array)
+    assert int_wrapped == [42] and type(int_wrapped[0]) is int
+    num_wrapped = _coerce_value_for_schema(42, num_array)
+    assert num_wrapped == [42] and type(num_wrapped[0]) is int
+    for untouched in ("42", True, False, None, {"k": "v"}, 3.14):
+        assert _coerce_value_for_schema(untouched, int_array) is untouched
+        assert _coerce_value_for_schema(untouched, num_array) is untouched
+
+    # nullable array[string]
+    assert _coerce_value_for_schema("err", nullable_str_array) == ["err"]
+    assert _coerce_value_for_schema(42, nullable_str_array) == ["42"]
+    assert _coerce_value_for_schema(None, nullable_str_array) is None
+
+    # unions where top-level already allows the scalar
+    assert _coerce_value_for_schema("err", str_or_str_array) == "err"
+    assert _coerce_value_for_schema(42, str_or_str_array) == "42"
+    assert _coerce_value_for_schema(42, int_or_int_array) == 42
+    assert _coerce_value_for_schema("42", int_or_int_array) == "42"
+    assert _coerce_value_for_schema(42, int_or_str_array) == 42
+    assert _coerce_value_for_schema("err", int_or_str_array) == ["err"]
+
+    # array of string | integer keeps plain ints as ints
+    assert _coerce_value_for_schema("err", mixed_item_array) == ["err"]
+    mixed_int = _coerce_value_for_schema(42, mixed_item_array)
+    assert mixed_int == [42] and type(mixed_int[0]) is int
+
+    # untyped, object, and boolean arrays leave scalars untouched
+    assert _coerce_value_for_schema("err", untyped_array) == "err"
+    assert _coerce_value_for_schema(42, untyped_array) == 42
+    sample_dict = {"k": "v"}
+    assert _coerce_value_for_schema(sample_dict, obj_array) is sample_dict
+    assert _coerce_value_for_schema("err", obj_array) == "err"
+    assert _coerce_value_for_schema(True, bool_array) is True
+    assert _coerce_value_for_schema(1, bool_array) == 1
+    assert _coerce_value_for_schema("true", bool_array) == "true"
+
+
+def test_protocol_call_tool_wraps_scalar_for_array_and_rejects_bad_types(monkeypatch):
+    """Over the MCP protocol, scalar str/int wraps for multiple=True while bad types error."""
+    import mcp.types as mcp_types
+
+    from elemctl import plugins
+
+    server = _server_with(monkeypatch, _plugin_command(
+        name="log-search",
+        arguments=[plugins.Argument("--pattern", multiple=True)],
+        handler=lambda context, pattern=None: {"pattern": pattern},
+    ))
+    lowlevel = getattr(server, "_mcp_server", None)
+    handlers = getattr(lowlevel, "request_handlers", None) or {}
+    handler = handlers.get(mcp_types.CallToolRequest)
+    if handler is None:
+        pytest.skip("lowlevel CallToolRequest handler is not exposed on this mcp version")
+
+    for raw, expected in [("ERROR", ["ERROR"]), (5209, ["5209"])]:
+        req = mcp_types.CallToolRequest(
+            method="tools/call",
+            params=mcp_types.CallToolRequestParams(
+                name="log_search", arguments={"pattern": raw}
+            ),
+        )
+        response = asyncio.run(handler(req))
+        result = getattr(response, "root", response)
+        assert getattr(result, "isError", getattr(result, "is_error", False)) is False
+        assert json.loads(call_result_content(result)[0].text) == {
+            "pattern": expected, "log": []
+        }
+
+    for bad in (True, {"match": "ERROR"}, None):
+        bad_req = mcp_types.CallToolRequest(
+            method="tools/call",
+            params=mcp_types.CallToolRequestParams(
+                name="log_search", arguments={"pattern": bad}
+            ),
+        )
+        bad_response = asyncio.run(handler(bad_req))
+        bad_result = getattr(bad_response, "root", bad_response)
+        assert getattr(bad_result, "isError", getattr(bad_result, "is_error", False)) is True
