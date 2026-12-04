@@ -16,6 +16,17 @@ Run `python scripts/changelog-link.py <number>` to add the link and rebuild
 the generated site pages. This updates both language editions and their mirrors
 together.
 
+## 2026-12-04 – 0.53.3
+
+### Fixed
+
+- **Wrap single scalar values in a list for array parameters in MCP tool calls.** Passing one
+  string or integer where a parameter expects an array, including repeatable plugin options,
+  previously failed validation. Now the server wraps compatible scalars into a single-element list
+  before running the handler and converts plain integers to strings for string arrays, while still
+  rejecting booleans, floats, objects and null values.
+  ([#66](https://github.com/keyfire/elemctl/pull/66))
+
 ## 2026-12-02 – 0.53.1, 0.53.2
 
 ### Fixed
