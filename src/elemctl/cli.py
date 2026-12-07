@@ -1639,7 +1639,11 @@ def _plugin_handler(command):
     def handle(args):
         config = _config(args)
         context = plugins.CommandContext(
-            config, client_factory=make_client, log=_progress, surface=plugins.SURFACE_CLI
+            config,
+            client_factory=make_client,
+            log=_progress,
+            surface=plugins.SURFACE_CLI,
+            env_file=args.env_file or "",
         )
         values = {argument.dest: _plugin_value(args, argument) for argument in command.arguments}
         result = command.handler(context, **values)

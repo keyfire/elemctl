@@ -7,7 +7,9 @@ the optional extra "elemctl[mcp]" (the mcp package, either major version).
 
 from __future__ import annotations
 
+import asyncio
 import difflib
+import functools
 import inspect
 import os
 import sys
@@ -51,6 +53,11 @@ except ImportError:
         from mcp.server.fastmcp.exceptions import ToolError as _McpToolError
     except ImportError:
         _McpToolError = None
+
+try:
+    import anyio
+except ImportError:  # pragma: no cover - mcp depends on anyio
+    anyio = None
 
 from . import __version__, i18n, plugins
 from .build import build_assembly, inspect_assembly
@@ -237,6 +244,7 @@ def create_server(config=None, *, overrides=None, env_file=None):
     if "version" in inspect.signature(McpServer).parameters:
         options["version"] = __version__
     server = McpServer("elemctl", **options)
+    _install_nonblocking_registration(server)
     state = {
         "clients": {},
         "config": config,
@@ -245,11 +253,8 @@ def create_server(config=None, *, overrides=None, env_file=None):
     }
     # Guards every read and write of state["clients"] below: a lookup that finds the cache
     # stale and the build-and-store that follows it have to run as one step, or two callers
-    # racing for the same stand can both find it stale, each build their own client, and
-    # overwrite one another's entry - the one that loses is never closed. Every tool call
-    # runs to completion before the next one starts today, the mcp package dispatches them
-    # one at a time over stdio, so nothing exercises the race yet; the lock is what keeps
-    # that guarantee true if a future async or threaded dispatcher changes how calls arrive.
+    # racing for the same stand on worker threads can both find it stale, each build their
+    # own client, and overwrite one another's entry - the one that loses is never closed.
     clients_lock = threading.Lock()
 
     def client(env_file: str = ""):
@@ -1055,7 +1060,11 @@ def create_server(config=None, *, overrides=None, env_file=None):
         """Принять изменения ветки среды разработки (merge)."""
         return client(env_file).merge_branch(branch_id) or {"merged": True, "branch-id": branch_id}
 
-    add_plugin_tools(server, client)
+    add_plugin_tools(
+        server,
+        client,
+        default_env_file=str(state["default_env_file"]) if state["default_env_file"] else "",
+    )
     _install_strict_arguments(server)
     return server
 
@@ -1097,7 +1106,62 @@ def _source_project(target, project_id, version_id, *, project_from_env):
     raise ElemctlError(". ".join(parts))
 
 
-def _plugin_tool(command, client_for_env):
+async def _run_in_thread(fn, *args, **kwargs):
+    """Run a synchronous callable on a worker thread so the event loop stays responsive."""
+    if anyio is not None:
+        return await anyio.to_thread.run_sync(functools.partial(fn, *args, **kwargs))
+    return await asyncio.to_thread(fn, *args, **kwargs)
+
+
+def _offload_sync_tool(fn):
+    """Wrap a synchronous tool function so mcp invokes it in a worker thread.
+
+    Both FastMCP (mcp 1.x) and MCPServer (mcp 2.x) execute synchronous tool handlers
+    directly on the event loop, stalling concurrent requests for the duration of a
+    blocking call. Wrapping sync callables in an async function backed by a worker
+    thread keeps the event loop free while preserving the signature, annotations,
+    name and docstring inspected for JSON schema generation.
+    """
+    if inspect.iscoroutinefunction(fn):
+        return fn
+
+    @functools.wraps(fn)
+    async def wrapper(*args, **kwargs):
+        return await _run_in_thread(fn, *args, **kwargs)
+
+    if "__signature__" in getattr(fn, "__dict__", ()):
+        wrapper.__signature__ = fn.__signature__
+    if hasattr(fn, "__annotations__"):
+        wrapper.__annotations__ = dict(fn.__annotations__)
+    return wrapper
+
+
+def _install_nonblocking_registration(server) -> None:
+    """Intercept tool registration so synchronous tools execute off the event loop."""
+    original_add_tool = getattr(server, "add_tool", None)
+    if callable(original_add_tool):
+        def add_tool(fn, *args, **kwargs):
+            return original_add_tool(_offload_sync_tool(fn), *args, **kwargs)
+
+        server.add_tool = add_tool
+
+    original_tool = getattr(server, "tool", None)
+    if callable(original_tool):
+        def tool(*args, **kwargs):
+            decorator = original_tool(*args, **kwargs)
+            if not callable(decorator):
+                return decorator
+
+            def wrap(fn):
+                decorator(_offload_sync_tool(fn))
+                return fn
+
+            return wrap
+
+        server.tool = tool
+
+
+def _plugin_tool(command, client_for_env, *, default_env_file: str = ""):
     """Build the MCP tool function of a plugin command.
 
     The server derives the schema of a tool from the signature of the function,
@@ -1124,10 +1188,17 @@ def _plugin_tool(command, client_for_env):
 
     def tool(**values):
         env_file = values.pop("env_file", "")
+        effective_env_file = (
+            str(env_file) if env_file else (str(default_env_file) if default_env_file else "")
+        )
         lines: list[str] = []
         target = client_for_env(env_file)
         context = plugins.CommandContext(
-            target.config, client=target, log=lines.append, surface=plugins.SURFACE_MCP
+            target.config,
+            client=target,
+            log=lines.append,
+            surface=plugins.SURFACE_MCP,
+            env_file=effective_env_file,
         )
         result = command.handler(context, **values)
         if isinstance(result, dict):
@@ -1399,7 +1470,7 @@ def _registered_tool_names(server):
     return {tool.name for tool in lister()}
 
 
-def add_plugin_tools(server, client_for_env):
+def add_plugin_tools(server, client_for_env, *, default_env_file: str = ""):
     """Register the commands the plugins bring as tools of the server; return the failures.
 
     A name already taken by a tool of the core is not taken over - the same rule the
@@ -1419,8 +1490,11 @@ def add_plugin_tools(server, client_for_env):
             ))))
             continue
         taken.add(command.tool_name)
+        tool_fn = _plugin_tool(command, client_for_env, default_env_file=default_env_file)
+        if getattr(server, "_tool_manager", None) is not None:
+            tool_fn = _offload_sync_tool(tool_fn)
         server.add_tool(
-            _plugin_tool(command, client_for_env),
+            tool_fn,
             name=command.tool_name,
             description=command.help,
         )
