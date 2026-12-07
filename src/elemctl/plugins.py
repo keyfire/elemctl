@@ -471,11 +471,18 @@ class CommandContext:
     SURFACE_MCP for a tool, None when the context was built by someone else (a test,
     a library caller). A plugin used to tell them apart only by the shape of log,
     and log is the core's to change. The value decides nothing in the core itself.
+
+    env_file is the path to the .env file chosen for this invocation (from --env-file
+    in the CLI, or from the tool's env_file parameter / the server's startup --env-file
+    in MCP), or "" when none was named.
     """
 
-    def __init__(self, config, *, client=None, client_factory=None, log=None, surface=None):
+    def __init__(
+        self, config, *, client=None, client_factory=None, log=None, surface=None, env_file=""
+    ):
         self.config = config
         self.surface = surface
+        self.env_file = str(env_file) if env_file else ""
         self._client = client
         self._client_factory = client_factory
         self._log = log or (lambda message: None)

@@ -22,6 +22,22 @@ Run `python scripts/changelog-link.py <number>` to add the link and rebuild
 the generated site pages. This updates both language editions and their mirrors
 together.
 
+## 2026-12-07 – 0.54.0
+
+### Added
+
+- **Pass `env_file` to plugin commands through `CommandContext`.** Plugin handlers now receive the
+  active `.env` file path on `context.env_file` both from `--env-file` in the CLI and from the
+  `env_file` parameter or default server file in MCP.
+  ([#67](https://github.com/keyfire/elemctl/pull/67))
+
+### Fixed
+
+- **Run synchronous MCP tools in a worker thread.** Previously, a long core or plugin call blocked
+  the server event loop and caused concurrent fast calls to time out. Now registered synchronous
+  tools run off the event loop while direct calls to `_plugin_tool` stay synchronous.
+  ([#67](https://github.com/keyfire/elemctl/pull/67))
+
 ## 2026-12-04 – 0.53.3
 
 ### Fixed

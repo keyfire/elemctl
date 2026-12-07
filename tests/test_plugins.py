@@ -553,6 +553,34 @@ def test_the_surfaces_are_exported_under_their_documented_names():
     assert plugins.CommandContext("конфигурация").surface is None  # built by hand: not said
 
 
+def test_command_context_env_file_defaults_and_normalizes():
+    """CommandContext.env_file defaults to empty string and accepts str, Path or None."""
+    assert plugins.CommandContext("конфигурация").env_file == ""
+    assert plugins.CommandContext("конфигурация", env_file=None).env_file == ""
+    assert plugins.CommandContext("конфигурация", env_file="stand.env").env_file == "stand.env"
+    path_ctx = plugins.CommandContext("конфигурация", env_file=Path("stands/dev.env"))
+    assert path_ctx.env_file == str(Path("stands/dev.env"))
+    assert type(path_ctx.env_file) is str
+
+
+def test_cli_passes_env_file_to_plugin_command_context(monkeypatch, capsys, tmp_path):
+    """CLI forwards --env-file into context.env_file (before or after the subcommand), or ''."""
+    env_path = tmp_path / "stand.env"
+    env_path.write_text("ELEMENT_BASE_URL=https://stand.test\n", encoding="utf-8")
+    _with_commands(monkeypatch, _command(
+        arguments=[], handler=lambda context: {"env_file": context.env_file}
+    ))
+
+    assert cli.main(["warm-up"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"env_file": ""}
+
+    assert cli.main(["--env-file", str(env_path), "warm-up"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"env_file": str(env_path)}
+
+    assert cli.main(["warm-up", "--env-file", str(env_path)]) == 0
+    assert json.loads(capsys.readouterr().out) == {"env_file": str(env_path)}
+
+
 def test_cli_plugin_command_defaults_and_failure_code(monkeypatch, capsys):
     def handler(context, stand=""):
         return {"ok": False, "stand": stand}

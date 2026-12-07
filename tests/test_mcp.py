@@ -2583,3 +2583,281 @@ def test_protocol_call_tool_wraps_scalar_for_array_and_rejects_bad_types(monkeyp
         bad_response = asyncio.run(handler(bad_req))
         bad_result = getattr(bad_response, "root", bad_response)
         assert getattr(bad_result, "isError", getattr(bad_result, "is_error", False)) is True
+
+
+# --- Non-blocking worker-thread execution of synchronous tools ----------------------------
+
+
+def test_core_tools_run_concurrently_without_blocking_event_loop(monkeypatch):
+    """A blocking synchronous core tool runs on a worker thread so parallel calls proceed."""
+    slow_started = threading.Event()
+    release_slow = threading.Event()
+    unblocked = []
+    events = []
+    threads = {}
+
+    class StubClient:
+        def list_spaces(self):
+            threads["slow"] = threading.get_ident()
+            slow_started.set()
+            unblocked.append(release_slow.wait(timeout=5))
+            events.append("slow-done")
+            return [{"id": "s1"}]
+
+        def list_branches(self, project_id="", name=""):
+            threads["fast"] = threading.get_ident()
+            events.append("fast-done")
+            release_slow.set()
+            return [{"id": "b1"}]
+
+    server = _server_on(monkeypatch, StubClient())
+
+    async def run():
+        loop_thread = threading.get_ident()
+        slow_task = asyncio.create_task(server.call_tool("list_spaces", {}))
+        while not slow_started.is_set():
+            await asyncio.sleep(0.01)
+        fast_task = asyncio.create_task(server.call_tool("list_branches", {}))
+        slow_result, fast_result = await asyncio.gather(slow_task, fast_task)
+        return loop_thread, slow_result, fast_result
+
+    loop_thread, slow_result, fast_result = asyncio.run(run())
+
+    assert unblocked == [True]
+    assert events == ["fast-done", "slow-done"]
+    assert threads["slow"] != loop_thread
+    assert threads["fast"] != loop_thread
+    assert json.loads(call_result_content(slow_result)[0].text) == {"id": "s1"}
+    assert json.loads(call_result_content(fast_result)[0].text) == {"id": "b1"}
+
+
+def test_plugin_tools_run_concurrently_without_blocking_event_loop(monkeypatch):
+    """A blocking plugin tool does not freeze other plugin or core tools on the event loop."""
+    slow_started = threading.Event()
+    release_slow = threading.Event()
+    unblocked = []
+    events = []
+    threads = {}
+
+    def slow_handler(context):
+        threads["slow"] = threading.get_ident()
+        context.log("slow-start")
+        slow_started.set()
+        unblocked.append(release_slow.wait(timeout=5))
+        events.append("slow-done")
+        return {"step": "slow"}
+
+    def fast_handler(context):
+        threads["fast"] = threading.get_ident()
+        events.append("fast-done")
+        release_slow.set()
+        return {"step": "fast"}
+
+    server = _server_with(
+        monkeypatch,
+        _plugin_command(name="slow-job", arguments=[], handler=slow_handler),
+        _plugin_command(name="fast-job", arguments=[], handler=fast_handler),
+    )
+
+    async def run():
+        loop_thread = threading.get_ident()
+        slow_task = asyncio.create_task(server.call_tool("slow_job", {}))
+        while not slow_started.is_set():
+            await asyncio.sleep(0.01)
+        fast_task = asyncio.create_task(server.call_tool("fast_job", {}))
+        slow_result, fast_result = await asyncio.gather(slow_task, fast_task)
+        return loop_thread, slow_result, fast_result
+
+    loop_thread, slow_result, fast_result = asyncio.run(run())
+
+    assert unblocked == [True]
+    assert events == ["fast-done", "slow-done"]
+    assert threads["slow"] != loop_thread
+    assert threads["fast"] != loop_thread
+    assert json.loads(call_result_content(slow_result)[0].text) == {
+        "step": "slow", "log": ["slow-start"],
+    }
+    assert json.loads(call_result_content(fast_result)[0].text) == {
+        "step": "fast", "log": [],
+    }
+
+
+def test_plugin_and_core_tools_run_concurrently_together(monkeypatch):
+    """A slow plugin tool and a fast core tool execute concurrently in asyncio.gather."""
+    from elemctl import plugins
+
+    slow_started = threading.Event()
+    release_slow = threading.Event()
+    unblocked = []
+    events = []
+
+    class StubClient:
+        config = None
+
+        def list_app_tasks(self, app_id=""):
+            events.append("core-done")
+            release_slow.set()
+            return [{"id": "t1"}]
+
+    def slow_plugin(context):
+        slow_started.set()
+        unblocked.append(release_slow.wait(timeout=5))
+        events.append("plugin-done")
+        return {"ok": True}
+
+    monkeypatch.setattr(
+        plugins,
+        "discover_commands",
+        lambda: ([_plugin_command(name="slow-op", arguments=[], handler=slow_plugin)], []),
+    )
+    server = _server_on(monkeypatch, StubClient())
+
+    async def run():
+        slow_task = asyncio.create_task(server.call_tool("slow_op", {}))
+        while not slow_started.is_set():
+            await asyncio.sleep(0.01)
+        fast_task = asyncio.create_task(server.call_tool("list_app_tasks", {}))
+        return await asyncio.gather(slow_task, fast_task)
+
+    slow_result, fast_result = asyncio.run(run())
+
+    assert unblocked == [True]
+    assert events == ["core-done", "plugin-done"]
+    assert json.loads(call_result_content(slow_result)[0].text) == {"ok": True, "log": []}
+    assert json.loads(call_result_content(fast_result)[0].text) == {"id": "t1"}
+
+
+# --- Plugin CommandContext.env_file propagation in MCP ------------------------------------
+
+
+def test_plugin_tool_receives_effective_env_file_in_context(monkeypatch, tmp_path):
+    """Plugin context.env_file gets explicit env_file, else server default_env_file, else ''."""
+    from elemctl import plugins
+
+    default_env = tmp_path / "default.env"
+    other_env = tmp_path / "other.env"
+    default_env.write_text("ELEMENT_BASE_URL=https://default.test\n", encoding="utf-8")
+    other_env.write_text("ELEMENT_BASE_URL=https://other.test\n", encoding="utf-8")
+
+    command = _plugin_command(
+        name="env-echo",
+        arguments=[],
+        handler=lambda context: {
+            "env_file": context.env_file,
+            "is_str": isinstance(context.env_file, str),
+            "base_url": context.config.base_url,
+        },
+    )
+    monkeypatch.setattr(plugins, "discover_commands", lambda: ([command], []))
+
+    server_with_default = create_server(env_file=default_env)
+    from_default = json.loads(
+        call_result_content(asyncio.run(server_with_default.call_tool("env_echo", {})))[0].text
+    )
+    assert from_default == {
+        "env_file": str(default_env),
+        "is_str": True,
+        "base_url": "https://default.test",
+        "log": [],
+    }
+
+    from_override = json.loads(
+        call_result_content(
+            asyncio.run(server_with_default.call_tool("env_echo", {"env_file": str(other_env)}))
+        )[0].text
+    )
+    assert from_override == {
+        "env_file": str(other_env),
+        "is_str": True,
+        "base_url": "https://other.test",
+        "log": [],
+    }
+
+    server_without_default = create_server()
+    without_any = json.loads(
+        call_result_content(asyncio.run(server_without_default.call_tool("env_echo", {})))[0].text
+    )
+    assert without_any["env_file"] == ""
+    assert without_any["is_str"] is True
+
+    explicit_only = json.loads(
+        call_result_content(
+            asyncio.run(server_without_default.call_tool("env_echo", {"env_file": str(other_env)}))
+        )[0].text
+    )
+    assert explicit_only == {
+        "env_file": str(other_env),
+        "is_str": True,
+        "base_url": "https://other.test",
+        "log": [],
+    }
+
+
+def test_plugin_tool_builder_stays_synchronous_for_direct_callers():
+    """Calling _plugin_tool() directly still yields a synchronous function returning a dict."""
+    import inspect
+
+    from elemctl import mcp_server
+
+    client = types.SimpleNamespace(config=types.SimpleNamespace(base_url="https://stand.test"))
+    command = _plugin_command(
+        name="direct-echo",
+        arguments=[],
+        handler=lambda context: {"surface": context.surface, "env_file": context.env_file},
+    )
+
+    tool_fn = mcp_server._plugin_tool(command, lambda env_file: client, default_env_file="base.env")
+
+    assert not inspect.iscoroutinefunction(tool_fn)
+    assert tool_fn() == {"surface": "mcp", "env_file": "base.env", "log": []}
+    assert tool_fn(env_file="other.env") == {"surface": "mcp", "env_file": "other.env", "log": []}
+
+
+def test_add_plugin_tools_offloads_on_bare_mcp_server(monkeypatch):
+    """add_plugin_tools() on a plain McpServer still runs plugin handlers off the event loop."""
+    from elemctl import mcp_server, plugins
+
+    slow_started = threading.Event()
+    release_slow = threading.Event()
+    unblocked = []
+    events = []
+
+    def slow_handler(context):
+        slow_started.set()
+        unblocked.append(release_slow.wait(timeout=5))
+        events.append("slow-done")
+        return {"step": "slow"}
+
+    def fast_handler(context):
+        events.append("fast-done")
+        release_slow.set()
+        return {"step": "fast"}
+
+    monkeypatch.setattr(
+        plugins,
+        "discover_commands",
+        lambda: (
+            [
+                _plugin_command(name="bare-slow", arguments=[], handler=slow_handler),
+                _plugin_command(name="bare-fast", arguments=[], handler=fast_handler),
+            ],
+            [],
+        ),
+    )
+    bare_server = mcp_server.McpServer("bare")
+    stub_client = types.SimpleNamespace(config=None)
+    mcp_server.add_plugin_tools(bare_server, lambda env_file: stub_client)
+
+    async def run():
+        slow_task = asyncio.create_task(bare_server.call_tool("bare_slow", {}))
+        while not slow_started.is_set():
+            await asyncio.sleep(0.01)
+        fast_task = asyncio.create_task(bare_server.call_tool("bare_fast", {}))
+        return await asyncio.gather(slow_task, fast_task)
+
+    slow_result, fast_result = asyncio.run(run())
+
+    assert unblocked == [True]
+    assert events == ["fast-done", "slow-done"]
+    assert json.loads(call_result_content(slow_result)[0].text) == {"step": "slow", "log": []}
+    assert json.loads(call_result_content(fast_result)[0].text) == {"step": "fast", "log": []}
