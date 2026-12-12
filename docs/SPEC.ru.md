@@ -1197,7 +1197,11 @@ argparse, и называет ключ и оба значения. Раньше 
   `branches update ID [--app-id]`, `branches delete ID`,
   `branches merge ID`.
 - `dumps create [APP_ID] [--description]`, `dumps get APP_ID DUMP_ID`.
-- `tasks list [--app-id]`, `tasks get-group TASK_ID`.
+- `tasks list [--app-id --limit --since --brief]`, `tasks get-group TASK_ID`.
+  `tasks list` выводит задачи от новых к старым, принимает в `--app-id` UUID или точное имя
+  приложения, отбирает записи по ISO 8601 в `--since`, по умолчанию ограничивает вывод
+  пятью задачами (`--limit 0` – все) и поддерживает краткие карточки флагом `--brief`.
+  Справка группы `apps` указывает на `tasks list` для просмотра задач приложения.
 - `tech get [APP_ID]`, `tech set APP_ID VERSION`.
 - `debug-adapter` - путь к каталогу адаптера отладки 1С:Элемента, предоставленному плагином (группа точек расширения `elemctl.debug_adapter`, п. 10). Вывод
   `{"path": ..., "found": true, "adapter-class": ...}` при наличии либо
@@ -1251,6 +1255,21 @@ argparse, и называет ключ и оба значения. Раньше 
 
 Необязательные `--expected-app-name` и `--expected-app-uri` (`expected_app_name` и `expected_app_uri` в библиотеке и MCP) точно сверяют значения карточки приложения на сервере до проверки схемы, сборки и загрузки. Несовпадение или отсутствие ожидаемого поля останавливает деплой. Без этих аргументов дополнительного запроса карточки нет. Локальный `--dry-run` не проверяет приложение на сервере.
 
+Отчет `deploy` включает объект `target` со сведениями о приложении, проекте, адресе стенда и
+пути `.env`. Ключ `--report FILE` записывает итоговый JSON-отчет в файл UTF-8 при любом
+исходе (`ok=true`, `ok=false` и ошибка), добавляет `report-file` в отчет и переносит строки
+хода работы в поле `log`, оставляя stderr пустым при успехе (что исключает ложный
+`NativeCommandError` в Windows PowerShell 5.1 при `2>&1`).
+
+Перед временной заменой сборки ключи `--check-rollback` и `--rollback-archive FILE`
+(`check_rollback` и `rollback_archive` в MCP) проверяют возможность возврата к исходной
+сборке: наличие прежнего ид на сервере, а также путь, SHA-256 и коммит локального архива.
+Если сервер уже удалил прежний ид и подходящий архив не передан, команда останавливается до
+сборки или применения. При возврате через `apps apply ... --restore-archive FILE` (в MCP
+`apply_build` с `restore_archive`), если сервер уже удалил прежний ид, elemctl сверяет
+коммит архива, загружает его под новым ид и номером на сервере и в поле `rollback` различает
+`manifest-version` и `server-version` (`server-assembly-id`).
+
 ## 8. Требования к MCP-серверу
 
 Имя сервера – `elemctl`, транспорт – stdio. Реквизиты читаются из тех же
@@ -1294,7 +1313,7 @@ argparse, и называет ключ и оба значения. Раньше 
 - `delete_app(app_id)` – удаление. Описание должно предупреждать о необратимости
   и смене URL при повторном создании.
 
-В `get_app`/`delete_app`/`start_app`/`stop_app`/`debug_info` параметр `app_id`
+В `get_app`/`delete_app`/`start_app`/`stop_app`/`debug_info`/`verify_deploy`/`deploy`/`apply_build`/`list_app_tasks` параметр `app_id`
 принимает UUID или точное имя приложения. Определение по имени работает как в CLI.
 
 - `list_spaces()` – список пространств.
@@ -1311,20 +1330,26 @@ argparse, и называет ключ и оба значения. Раньше 
 - `build_assembly(project_dir="", output_dir="", version="")` – сборка архива.
 - `inspect_assembly(file)` – локальный разбор готового архива (п. 5.1).
 - `deploy(app_id, project_id, project_dir="", version="", branch="", allow_data_loss=False,
-  server_start_timeout=900, expected_app_name="", expected_app_uri="")` – отчет о развертывании и поле `log`.
+  server_start_timeout=900, expected_app_name="", expected_app_uri="", check_rollback=False,
+  rollback_archive="")` – отчет о развертывании (с полями `target` и `rollback`) и поле `log`.
   Ожидание запуска сервера описано в п. 6.12. Параметр `allow_data_loss=True`
   разрешает изменения, отклоняемые проверкой схемы, как `--allow-data-loss`
-  в CLI (п. 7). Без разрешения возвращается ошибка до сборки.
+  в CLI (п. 7). Без разрешения возвращается ошибка до сборки. Параметры `check_rollback`
+  и `rollback_archive` проверяют возможность возврата до сборки.
 - `probe(project_dir="", space_id="", keep=False)` – проверка компиляции
   во временном приложении без изменения рабочего (п. 7). Результат – отчет и `log`.
 - `probe_cleanup(app_id)` – удаление сохраненного временного приложения,
   как `probe --cleanup` (п. 7). Результат – отчет и `log`. Для списка `app_id`
   возвращаются `{ok, cleanups}` и `log`, как при повторении `--cleanup`.
-- `apply_build(app_id, version_id)` – применение сборки.
+- `apply_build(app_id, version_id, check_rollback=False, rollback_archive="",
+  restore_archive="", project_id="", expected_commit="")` – применение сборки, проверка
+  возврата до замены и возврат из архива при удалении прежнего ид сервером.
 - `verify_deploy(app_id,
   expected_version="", expected_assembly_id="", since_minutes=30)` – проверка применения по п. 6.1,
-  включая расширения (п. 7, `verify-deploy`).
-- `list_app_tasks(app_id="")` – задачи приложения.
+  включая расширения (п. 7, `verify-deploy`); `app_id` принимает UUID или точное имя.
+- `list_app_tasks(app_id="", limit=5, since="", full=False)` – объект `{total, shown, tasks}`
+  с задачами от новых к старым в кратком виде по умолчанию (`full=True` – полные карточки,
+  `limit=0` – без ограничения, `since` – фильтр по ISO 8601).
 - `list_branches(project_id="", name="")` и `merge_branch(branch_id)` –
   список и слияние веток.
 - `list_user_lists(name="")` – списки пользователей.

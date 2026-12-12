@@ -78,6 +78,8 @@ usage: elemctl token [-h]
 
 ## `elemctl apps`
 
+Manage applications. Application tasks live in a separate group: elemctl tasks list `--app-id` APP_ID [`--limit` N] [`--since` ISO] [`--brief`].
+
 ```bash
 usage: elemctl apps [-h] action ...
 ```
@@ -225,7 +227,10 @@ usage: elemctl apps ensure [-h] [--project-id PROJECT_ID] [--version-id VERSION_
 ### `elemctl apps apply`
 
 ```bash
-usage: elemctl apps apply [-h] [--app-id APP_ID] [APP_ID] VERSION_ID
+usage: elemctl apps apply [-h] [--app-id APP_ID] [--check-rollback] [--rollback-archive FILE]
+                          [--restore-archive FILE] [--project-id PROJECT_ID]
+                          [--expected-commit EXPECTED_COMMIT]
+                          [APP_ID] VERSION_ID
 ```
 
 **Arguments**
@@ -241,6 +246,11 @@ usage: elemctl apps apply [-h] [--app-id APP_ID] [APP_ID] VERSION_ID
 |---|---|
 | `-h, --help` | show this help message and exit |
 | `--app-id APP_ID` | the same application as an option: deploy and apps ensure take this form only |
+| `--check-rollback` | before replacing, check whether the application's current build can be restored |
+| `--rollback-archive FILE` | local .xasm archive of the current build to verify rollback readiness before replacing |
+| `--restore-archive FILE` | local .xasm archive for restoring the original build when the server already deleted VERSION_ID |
+| `--project-id PROJECT_ID` | project id for checking the build list or uploading a restore archive (default: from the application card or ELEMENT_PROJECT_ID) |
+| `--expected-commit EXPECTED_COMMIT` | expected commit hash when restoring from an archive with `--restore-archive` |
 
 ### `elemctl apps delete`
 
@@ -647,7 +657,8 @@ usage: elemctl deploy [-h] [--expected-app-name EXPECTED_APP_NAME]
                       [--project-id PROJECT_ID] [--project-dir PROJECT_DIR] [--output OUTPUT]
                       [--build-version BUILD_VERSION] [--branch BRANCH] [--commit COMMIT]
                       [--dry-run] [--require-clean] [--allow-data-loss]
-                      [--server-start-timeout SERVER_START_TIMEOUT]
+                      [--server-start-timeout SERVER_START_TIMEOUT] [--report FILE]
+                      [--check-rollback] [--rollback-archive FILE]
 ```
 
 **Options**
@@ -668,6 +679,9 @@ usage: elemctl deploy [-h] [--expected-app-name EXPECTED_APP_NAME]
 | `--require-clean` | abort the deploy if the project directory has uncommitted changes |
 | `--allow-data-loss` | allow data recreation or deletion: length narrowing, an object or tabular-part attribute type change, removal of a catalog, document or register, including recreation with a new Id; without the flag, stop before building. Removing an attribute or tabular part needs no flag: a warning is printed before building, then execution continues |
 | `--server-start-timeout SERVER_START_TIMEOUT` | how many seconds to wait for the 1C:Element server while it is starting and its console answers 404 "Application "console" not found" (default 900; 0 – do not wait) |
+| `--report FILE` | write the final JSON report to a UTF-8 file on any outcome (ok=true and ok=false) and keep progress lines off stderr |
+| `--check-rollback` | before replacing, check whether the current build can be restored; stops before building when the previous id is gone and no local archive is available |
+| `--rollback-archive FILE` | local .xasm archive of the current build to verify rollback readiness before replacing (path, SHA-256 and commit) |
 
 ## `elemctl user-lists`
 
@@ -1031,7 +1045,7 @@ usage: elemctl dumps get [-h] APP_ID DUMP_ID
 
 ## `elemctl tasks`
 
-Application tasks. The forms: elemctl tasks list [`--app-id` ID] – the listing of tasks; elemctl tasks get-group TASK_ID – the status of a task group. The `--app-id` flag belongs to the list action and goes after it.
+Application tasks. The forms: elemctl tasks list [`--app-id` ID_OR_NAME] [`--limit` N] [`--since` ISO] [`--brief`] – the listing of tasks; elemctl tasks get-group TASK_ID – the status of a task group. The `--app-id` flag belongs to the list action and goes after it.
 
 ```bash
 usage: elemctl tasks [-h] action ...
@@ -1041,7 +1055,7 @@ usage: elemctl tasks [-h] action ...
 
 | Option | Description |
 |---|---|
-| `list` | list application tasks |
+| `list` | list application tasks, newest first |
 | `get-group` | group task status |
 
 **Options**
@@ -1053,7 +1067,7 @@ usage: elemctl tasks [-h] action ...
 ### `elemctl tasks list`
 
 ```bash
-usage: elemctl tasks list [-h] [--app-id APP_ID]
+usage: elemctl tasks list [-h] [--app-id APP_ID] [--limit LIMIT] [--since SINCE] [--brief]
 ```
 
 **Options**
@@ -1061,7 +1075,10 @@ usage: elemctl tasks list [-h] [--app-id APP_ID]
 | Option | Description |
 |---|---|
 | `-h, --help` | show this help message and exit |
-| `--app-id APP_ID` | filter by application (client-side) |
+| `--app-id APP_ID` | filter by application – id (UUID) or exact name (applied client-side) |
+| `--limit LIMIT` | how many latest tasks to show (default 5; 0 – all) |
+| `--since SINCE` | show tasks at or after an ISO 8601 date or time (for example 2026-01-15T10:00:00Z) |
+| `--brief` | brief cards: id, application, operation type, status, timestamps and error |
 
 ### `elemctl tasks get-group`
 

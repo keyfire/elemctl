@@ -1114,7 +1114,11 @@ Commands, with the significant flags in parentheses:
   `branches update ID [--app-id]`, `branches delete ID`,
   `branches merge ID`.
 - `dumps create [APP_ID] [--description]`, `dumps get APP_ID DUMP_ID`.
-- `tasks list [--app-id]`, `tasks get-group TASK_ID`.
+- `tasks list [--app-id --limit --since --brief]`, `tasks get-group TASK_ID`.
+  `tasks list` orders tasks newest first, resolves `--app-id` by UUID or exact application
+  name, filters by ISO 8601 `--since`, defaults to `--limit 5` (`0` for all), and offers
+  compact task cards with `--brief`. The `apps` group help points to `tasks list` for
+  application tasks.
 - `tech get [APP_ID]`, `tech set APP_ID VERSION`.
 - `debug-adapter` – the path to the 1C:Element debug adapter directory supplied by a plugin (the
   `elemctl.debug_adapter` entry-point group, section 10). Output `{"path": ..., "found": true, "adapter-class": ...}` when present or
@@ -1165,6 +1169,22 @@ build or upload. A mismatch or a missing expected field refuses the deploy. With
 argument there is no additional card request. Offline `--dry-run` does not check the live
 target.
 
+`deploy` includes a `target` object (application, project, stand URL and `.env` path) in
+its JSON report. `--report FILE` writes the final JSON report to a UTF-8 file on any
+outcome (`ok=true`, `ok=false` or error), stamps `report-file` into the report and moves
+progress lines into the report's `log` field so stderr stays empty on success (preventing
+spurious `NativeCommandError` records in Windows PowerShell 5.1 under `2>&1`).
+
+Before a temporary build replacement, `--check-rollback` and `--rollback-archive FILE`
+(`check_rollback` and `rollback_archive` in MCP) verify whether the currently running build
+can be restored: they check whether the previous id is still listed on the server and
+report the archive path, SHA-256 and commit. If the server already deleted the previous id
+and no matching local archive is provided, the command stops before building or applying.
+When restoring through `apps apply ... --restore-archive FILE` (MCP `apply_build` with
+`restore_archive`) after the server deleted the previous id, elemctl checks the archive
+commit, uploads the archive under a new server id and number, and records both
+`manifest-version` and `server-version` (`server-assembly-id`) in `rollback`.
+
 ## 8. MCP server requirements
 
 Server name `elemctl`, stdio transport, credentials from the same environment variables
@@ -1207,7 +1227,8 @@ with the same sign-in information as the CLI (section 6.11), included in the JSO
 
 - `delete_app(app_id)` deletes an application; its docstring warns that this is irreversible
   and changes its URL. `list_spaces()` lists spaces. In `get_app`/`delete_app`/`start_app`/
-  `stop_app`/`debug_info`, `app_id` is a UUID or an exact application name, resolved as in CLI.
+  `stop_app`/`debug_info`/`verify_deploy`/`deploy`/`apply_build`/`list_app_tasks`, `app_id`
+  is a UUID or an exact application name, resolved as in CLI.
 
 - `list_projects(name="", include_deleted=False)` – the filters of `projects list` (section 7).
 
@@ -1225,12 +1246,14 @@ with the same sign-in information as the CLI (section 6.11), included in the JSO
 - `inspect_assembly(file)` – parsing of a built archive (section 5.1; a local operation).
 
 - `deploy(app_id, project_id, project_dir="", version="", branch="", allow_data_loss=False,
-  server_start_timeout=900, expected_app_name="", expected_app_uri="")` – returns the deploy report plus a `log` field with progress
-  lines, and waits out a server that is still starting (section 6.12); `allow_data_loss=True`
+  server_start_timeout=900, expected_app_name="", expected_app_uri="", check_rollback=False,
+  rollback_archive="")` – returns the deploy report (with `target` and optional `rollback`) plus a `log` field with progress
+  lines, accepts UUID or exact name for `app_id`, and waits out a server that is still starting (section 6.12); `allow_data_loss=True`
   lets through what the schema guard refuses, the way `--allow-data-loss` does in the CLI
   (section 7), and without it the refusal comes back as an error before anything is built.
   `expected_app_name` and `expected_app_uri` check the live target before building or upload
-  (section 7).
+  (section 7); `check_rollback` and `rollback_archive` check rollback readiness before
+  building.
 
 - `probe(project_dir="", space_id="", keep=False)` – an isolated
   compilation check that does not touch the working application (section 7),
@@ -1240,13 +1263,19 @@ with the same sign-in information as the CLI (section 6.11), included in the JSO
   the removal of a probe left on the stand, the report plus a `log` field; `app_id` may be
   a list, answered the way a repeated `--cleanup` is, `{ok, cleanups}` plus `log`.
 
-- `apply_build(app_id, version_id)` applies an uploaded build.
+- `apply_build(app_id, version_id, check_rollback=False, rollback_archive="",
+  restore_archive="", project_id="", expected_commit="")` applies an uploaded build (accepts
+  UUID or exact name for `app_id`), supports pre-swap rollback checks and restoring from an
+  archive when the server deleted `version_id`.
 
 - `verify_deploy(app_id,
   expected_version="", expected_assembly_id="", since_minutes=30)` – verification of the apply per section 6.1, an
-  extension build included (section 7, `verify-deploy`).
+  extension build included (section 7, `verify-deploy`); `app_id` accepts UUID or exact name.
 
-- `list_app_tasks(app_id="")`, `list_branches(project_id="", name="")`,
+- `list_app_tasks(app_id="", limit=5, since="", full=False)` returns `{total, shown, tasks}`
+  ordered newest first with brief task cards by default (`full=True` returns full cards,
+  `limit=0` removes the limit, `since` filters by ISO 8601 date or timestamp, `app_id`
+  accepts UUID or exact name). `list_branches(project_id="", name="")`,
   `merge_branch(branch_id)`, `list_user_lists(name="")` and
   `configure_user_list(list_id="", app_id="", self_registration=None, password_login=None)` –
   the sign-in settings of a user list (section 4.7) in one call: the list is given by id, by

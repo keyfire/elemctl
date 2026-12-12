@@ -8,6 +8,7 @@ forward slashes.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import subprocess
@@ -645,6 +646,34 @@ def read_assembly_manifest(path):
             return parse_flat_yaml(_read_entry(archive, MANIFEST_FILE))
     except zipfile.BadZipFile:
         raise BuildError(i18n.t("build.not-archive", file=archive_path))
+
+
+def describe_archive(path):
+    """Describe a build archive (.xasm/.xlib) for rollback verification: path, sha256 and manifest.
+
+    Light like read_assembly_manifest: reads Assembly.yaml and hashes the archive file without
+    unpacking project elements. Raises BuildError when the file is missing, unreadable or not a
+    valid build archive.
+    """
+    archive_path = Path(path).resolve()
+    manifest = read_assembly_manifest(archive_path)
+    digest = hashlib.sha256()
+    try:
+        with archive_path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(65536), b""):
+                digest.update(chunk)
+    except OSError as error:
+        raise BuildError(i18n.t("build.not-found", file=archive_path)) from error
+    return {
+        "path": str(archive_path),
+        "sha256": digest.hexdigest(),
+        "manifest-version": str(manifest.get("Version") or "").strip(),
+        "commit": str(manifest.get("CommitId") or "").strip(),
+        "branch": str(manifest.get("BranchName") or "").strip(),
+        "kind": str(manifest.get("ProjectKind") or "").strip(),
+        "vendor": str(manifest.get("Vendor") or "").strip(),
+        "name": str(manifest.get("Name") or "").strip(),
+    }
 
 
 def read_assembly_project(path):

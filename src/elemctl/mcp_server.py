@@ -70,19 +70,24 @@ from .client import (
     assembly_label,
     brief_app,
     brief_assemblies,
+    brief_task,
     build_owner,
     builds_summary,
     extract_assembly_id,
     is_extension_project,
     project_label,
     repeated_values,
+    select_app_tasks,
     sign_in_hint,
     token_access_each,
 )
 from .config import Config
 from .deploy import (
+    check_rollback as _check_rollback,
     deploy_from_sources,
+    restore_from_archive as _restore_from_archive,
     running_build,
+    server_wait,
     verify_deploy as _verify_deploy,
 )
 from .errors import ApiError, ElemctlError, PluginError
@@ -736,11 +741,21 @@ def create_server(config=None, *, overrides=None, env_file=None):
         env_file: str = "",
         expected_app_name: str = "",
         expected_app_uri: str = "",
+        check_rollback: bool = False,
+        rollback_archive: str = "",
     ) -> dict:
         """Собрать, загрузить и применить исходники с проверкой результата. Итог - ok, детали - problems и log.
 
-        expected_app_name и expected_app_uri сверяют точные имя и URI живого приложения
-        до сборки и загрузки. Несовпадение останавливает деплой.
+        app_id принимает ид (UUID) либо точное имя приложения. expected_app_name и
+        expected_app_uri сверяют точные имя и URI живого приложения до сборки и загрузки.
+        Несовпадение останавливает деплой. Поле target в отчете содержит приложение, проект
+        и параметры стенда.
+
+        check_rollback=true и rollback_archive перед временной заменой сборки проверяют
+        возможность возврата к исходной сборке: наличие прежнего ид на сервере, путь,
+        SHA-256 и коммит локального архива. Если прежний ид уже удален сервером и
+        подходящего архива нет, деплой останавливается до сборки; детали записываются
+        в поле rollback отчета.
 
         До сборки сторож схемы сверяет исходники с коммитом примененной сборки. Сужение
         длины или смену типа реквизита, измерения или ресурса, снятое измерение и снятый
@@ -764,26 +779,35 @@ def create_server(config=None, *, overrides=None, env_file=None):
         (по умолчанию 900; 0 - не ждать).
 
         Проект расширения деплой проверяет по расширениям приложения (Console API 2.1), а
-        не по карточке: она называет только сборку приложения. Проект расширения и запись, использованную при проверке, содержат поля
-        extension-project-id и extension.
+        не по карточке: она называет только сборку приложения. Проект расширения и запись,
+        использованную при проверке, содержат поля extension-project-id и extension.
         """
         lines: list[str] = []
-        report = deploy_from_sources(
-            client(env_file),
-            app_id,
-            project_id,
-            project_dir=project_dir or None,
-            version=version,
-            branch=branch or None,
-            # Both ids are required parameters of the tool, so they are always explicit.
-            app_id_source="flag",
-            project_id_source="flag",
-            allow_data_loss=allow_data_loss,
-            expected_app_name=expected_app_name,
-            expected_app_uri=expected_app_uri,
-            server_start_timeout=server_start_timeout,
-            log=lines.append,
-        )
+        target = client(env_file)
+        # Name resolution runs inside the same server_wait block as the deploy so a starting
+        # server is waited out before listing applications (same as cli.cmd_deploy).
+        with server_wait(target, server_start_timeout, log=lines.append):
+            resolver = getattr(target, "resolve_app_id", None)
+            resolved_app = resolver(app_id) if callable(resolver) else app_id
+            report = deploy_from_sources(
+                target,
+                resolved_app,
+                project_id,
+                project_dir=project_dir or None,
+                version=version,
+                branch=branch or None,
+                # Both ids are required parameters of the tool, so they are always explicit.
+                app_id_source="flag",
+                project_id_source="flag",
+                allow_data_loss=allow_data_loss,
+                expected_app_name=expected_app_name,
+                expected_app_uri=expected_app_uri,
+                server_start_timeout=server_start_timeout,
+                env_file=env_file,
+                check_rollback_ready=check_rollback,
+                rollback_archive=rollback_archive,
+                log=lines.append,
+            )
         payload = report.to_dict()
         payload["log"] = lines
         return payload
@@ -865,10 +889,67 @@ def create_server(config=None, *, overrides=None, env_file=None):
         return payload
 
     @server.tool()
-    def apply_build(app_id: str, version_id: str, env_file: str = "") -> dict:
-        """Применить загруженную сборку (по id) к приложению; после применения проверьте итог инструментом verify_deploy."""
-        response = client(env_file).apply_build(app_id, image_id=version_id)
-        return response or {"ok": True, "app-id": app_id, "version-id": version_id}
+    def apply_build(
+        app_id: str,
+        version_id: str,
+        check_rollback: bool = False,
+        rollback_archive: str = "",
+        restore_archive: str = "",
+        project_id: str = "",
+        expected_commit: str = "",
+        env_file: str = "",
+    ) -> dict:
+        """Применить загруженную сборку (по id) к приложению; после применения проверьте итог инструментом verify_deploy.
+
+        app_id - ид (UUID) либо точное имя приложения. check_rollback и rollback_archive перед
+        заменой проверяют возможность возврата к текущей сборке (наличие на сервере, путь,
+        SHA-256 и коммит локального архива). restore_archive задает архив возврата: если сервер
+        уже удалил version_id, инструмент сверяет коммит (с expected_commit или реестром),
+        загружает архив в проект, применяет новый ид, проверяет результат и в поле rollback
+        различает исходную версию в манифесте (manifest-version) и новый номер на сервере
+        (server-version, server-assembly-id).
+        """
+        target = client(env_file)
+        resolver = getattr(target, "resolve_app_id", None)
+        resolved = resolver(app_id) if callable(resolver) else app_id
+        stand_project = getattr(getattr(target, "config", None), "project_id", "") or ""
+        effective_project = project_id or stand_project
+
+        if restore_archive:
+            lines: list[str] = []
+            report = _restore_from_archive(
+                target,
+                resolved,
+                restore_archive,
+                project_id=effective_project,
+                previous_assembly_id=version_id,
+                expected_commit=expected_commit,
+                env_file=env_file,
+                log=lines.append,
+            )
+            payload = report.to_dict()
+            payload["log"] = lines
+            return payload
+
+        rollback_report = None
+        lines = []
+        if check_rollback or rollback_archive:
+            rb = _check_rollback(
+                target,
+                resolved,
+                project_id=effective_project,
+                rollback_archive=rollback_archive,
+                log=lines.append,
+            )
+            if not rb.ready:
+                raise ElemctlError("; ".join(rb.problems))
+            rollback_report = rb.to_dict()
+
+        response = target.apply_build(resolved, image_id=version_id)
+        result = response or {"ok": True, "app-id": resolved, "version-id": version_id}
+        if rollback_report is not None and isinstance(result, dict):
+            result = {**result, "rollback": rollback_report, "log": lines}
+        return result
 
     @server.tool()
     def verify_deploy(
@@ -880,16 +961,21 @@ def create_server(config=None, *, overrides=None, env_file=None):
     ) -> dict:
         """Проверить фактическое применение сборки: задачи с ошибками за последние since_minutes минут, сверка примененной сборки (надежно - по expected_assembly_id, строка версии - запасной вариант), доступность uri.
 
+        app_id - ид (UUID) либо точное имя приложения (как в get_app; при нескольких совпадениях возвращается ошибка).
+
         Сборку расширения карточка приложения не называет - она и после применения называет
         сборку приложения. Поэтому expected_assembly_id, которого нет в карточке, ищется среди
         сборок проектов расширений, и найденная там сборка сверяется с расширениями приложения
         (Console API 2.1): extension-project-id и extension в ответе. Сервер без 2.1 применение
         расширения проверить не даст: applied=null и причина в problems, а не откат.
         """
+        target = client(env_file)
+        resolver = getattr(target, "resolve_app_id", None)
+        resolved = resolver(app_id) if callable(resolver) else app_id
         since = datetime.now(timezone.utc) - timedelta(minutes=since_minutes)
         report = _verify_deploy(
-            client(env_file),
-            app_id,
+            target,
+            resolved,
             expected_version=expected_version,
             expected_assembly_id=expected_assembly_id,
             since=since,
@@ -1046,9 +1132,38 @@ def create_server(config=None, *, overrides=None, env_file=None):
         return target.export_extension(target.resolve_app_id(app_id), extension, output=output)
 
     @server.tool()
-    def list_app_tasks(app_id: str = "", env_file: str = "") -> list:
-        """Задачи приложений; app_id - необязательный фильтр (выполняется на клиенте)."""
-        return client(env_file).list_app_tasks(app_id)
+    def list_app_tasks(
+        app_id: str = "",
+        limit: int = 5,
+        since: str = "",
+        full: bool = False,
+        env_file: str = "",
+    ) -> dict:
+        """Задачи приложений, от новых к старым. Ответ: {total, shown, tasks}.
+
+        app_id - необязательный фильтр по приложению (ид UUID либо точное имя, выполняется на
+        клиенте). since - отбор задач не раньше даты/времени ISO 8601 (например
+        2026-01-15T10:00:00Z). limit задает число возвращаемых задач (по умолчанию 5; 0 - все).
+        По умолчанию возвращается краткий вид (ид, приложение, тип операции, статус, время и
+        ошибка); full=true возвращает полные карточки сервера. env_file - путь к .env другого
+        окружения.
+        """
+        target = client(env_file)
+        resolved = app_id
+        if app_id:
+            resolver = getattr(target, "resolve_app_id", None)
+            if callable(resolver):
+                resolved = resolver(app_id)
+        tasks = target.list_app_tasks(resolved)
+        selected = select_app_tasks(tasks, since=since, limit=limit)
+        items = selected["items"]
+        if not full:
+            items = [brief_task(item) for item in items]
+        return {
+            "total": selected["total"],
+            "shown": selected["shown"],
+            "tasks": items,
+        }
 
     @server.tool()
     def list_branches(project_id: str = "", name: str = "", env_file: str = "") -> list:

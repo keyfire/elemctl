@@ -121,6 +121,14 @@ MESSAGES = {
         "ru": "перечень сокращён флагом --limit (свежие первыми); все – --limit 0",
         "en": "the listing is cut by --limit (newest first); --limit 0 shows them all",
     },
+    "cli.tasks-list-truncated": {
+        "ru": "перечень задач сокращен флагом --limit (новые первыми); все – --limit 0",
+        "en": "the task listing is cut by --limit (newest first); --limit 0 shows them all",
+    },
+    "cli.apps-tasks-hint": {
+        "ru": "подсказка: задачи приложения находятся в группе tasks – выполните elemctl tasks list --app-id APP_ID",
+        "en": "hint: application tasks are in the tasks group – run elemctl tasks list --app-id APP_ID",
+    },
     "cli.local-command-connection-options": {
         "ru": "команда '{command}' работает только локально – к платформе не "
               "обращается и номер версии на сервере не занимает. Ей переданы ключи "
@@ -456,6 +464,14 @@ MESSAGES = {
               "укажите ид (UUID)",
         "en": "the application name '{name}' is ambiguous, there are several matches: "
               "{ids} – pass the id (UUID)",
+    },
+    "client.invalid-since": {
+        "ru": "некорректное время для since: '{value}' – укажите дату или время в формате ISO 8601 (например 2026-01-15T10:00:00Z)",
+        "en": "invalid since timestamp: '{value}' – pass an ISO 8601 date or time (for example 2026-01-15T10:00:00Z)",
+    },
+    "client.invalid-limit": {
+        "ru": "некорректное значение limit: {value} – укажите 0 (все) или положительное целое число",
+        "en": "invalid limit value: {value} – pass 0 (all) or a positive integer",
     },
     "client.app-error-status": {
         "ru": "приложение {app} в статусе Error: {error}",
@@ -1356,6 +1372,74 @@ MESSAGES = {
         "ru": "цель проверена: приложение {app_id}, имя {name}, URI {uri}",
         "en": "target verified: application {app_id}, name {name}, URI {uri}",
     },
+    "deploy.rollback-list-failed": {
+        "ru": "внимание: не удалось прочитать список сборок проекта для проверки возврата ({error})",
+        "en": "warning: could not read the project build list to check rollback ({error})",
+    },
+    "deploy.rollback-commit-mismatch": {
+        "ru": "архив возврата {path} собран из коммита {actual}, а на приложении работает коммит {expected}",
+        "en": "rollback archive {path} was built from commit {actual}, while the application runs commit {expected}",
+    },
+    "deploy.rollback-version-mismatch": {
+        "ru": "архив возврата {path} имеет версию манифеста {actual}, а на приложении работает версия {expected}",
+        "en": "rollback archive {path} has manifest version {actual}, while the application runs version {expected}",
+    },
+    "deploy.rollback-archive-ready": {
+        "ru": "архив возврата проверен: путь {path}, SHA-256 {sha256}, коммит {commit}, версия манифеста {version}",
+        "en": "rollback archive verified: path {path}, SHA-256 {sha256}, commit {commit}, manifest version {version}",
+    },
+    "deploy.rollback-no-previous-build": {
+        "ru": "внимание: карточка приложения не называет текущую сборку – проверять возврат не к чему",
+        "en": "warning: the application card names no current build – there is nothing to verify rollback against",
+    },
+    "deploy.rollback-no-previous-extension": {
+        "ru": "внимание: расширение проекта {project} еще не применено в приложении – проверять возврат не к чему",
+        "en": "warning: no extension of project {project} is applied to the application yet – there is nothing to verify rollback against",
+    },
+    "deploy.rollback-extension-unverifiable": {
+        "ru": "внимание: не удалось прочитать расширения приложения для проекта {project} ({reason})",
+        "en": "warning: could not read application extensions for project {project} ({reason})",
+    },
+    "deploy.rollback-archive-no-commit": {
+        "ru": "архив возврата {path} не содержит коммита в манифесте – при удаленном сервером ид невозможно подтвердить происхождение сборки",
+        "en": "rollback archive {path} carries no commit in its manifest – when the server already deleted the previous id, build provenance cannot be confirmed",
+    },
+    "deploy.rollback-commit-unverified": {
+        "ru": "внимание: коммит текущей сборки неизвестен (сборки нет на сервере и в локальном реестре), поэтому совпадение коммита архива {path} (манифест {manifest_version}, на приложении {running_version}) до возврата не подтверждено",
+        "en": "warning: the running build's commit is unknown (not on the server or in the local registry), so the commit of archive {path} (manifest {manifest_version}, running {running_version}) could not be verified before swap",
+    },
+    "deploy.rollback-id-gone-archive-ok": {
+        "ru": "внимание: сборки {assembly_id} уже нет на сервере; возврат возможен загрузкой архива {path} под новым ид и номером сервера",
+        "en": "warning: build {assembly_id} is no longer on the server; rollback will upload archive {path} under a new server id and number",
+    },
+    "deploy.rollback-unavailable": {
+        "ru": "возврат не гарантирован: прежней сборки {assembly_id} уже нет в проекте {project_id}, а подходящий локальный архив не передан",
+        "en": "rollback is not available: previous build {assembly_id} is no longer in project {project_id} and no matching local archive was provided",
+    },
+    "deploy.rollback-server-only-warning": {
+        "ru": "внимание: сборка {assembly_id} сейчас есть на сервере, но локальный архив возврата не задан – после применения новой сборки сервер удалит неиспользуемую прежнюю; сохраните архив заранее командой elemctl apps export {app_id}",
+        "en": "warning: build {assembly_id} is currently on the server, but no local rollback archive was given – after applying a new build the server removes the unused previous one; export an archive first with elemctl apps export {app_id}",
+    },
+    "deploy.restore-archive-no-commit": {
+        "ru": "архив возврата {path} не содержит коммита в манифесте, нельзя подтвердить совпадение с ожидаемым коммитом {expected}",
+        "en": "rollback archive {path} carries no commit in its manifest; cannot confirm match with expected commit {expected}",
+    },
+    "deploy.restore-commit-mismatch": {
+        "ru": "коммит архива возврата {path} ({actual}) не совпадает с ожидаемым коммитом {expected}",
+        "en": "commit of rollback archive {path} ({actual}) does not match expected commit {expected}",
+    },
+    "deploy.restore-by-id": {
+        "ru": "прежняя сборка {assembly_id} сохранилась на сервере, выполняется возврат по ид",
+        "en": "previous build {assembly_id} is still on the server, restoring by id",
+    },
+    "deploy.restore-id-deleted": {
+        "ru": "сервер уже удалил прежний ид {previous_id}; возврат из архива {path} (SHA-256 {sha256}, коммит {commit})",
+        "en": "the server already deleted previous id {previous_id}; restoring from archive {path} (SHA-256 {sha256}, commit {commit})",
+    },
+    "deploy.restore-uploaded": {
+        "ru": "архив возврата загружен как сборка {server_id} (версия сервера {server_version}, версия в манифесте {manifest_version})",
+        "en": "rollback archive uploaded as build {server_id} (server version {server_version}, manifest version {manifest_version})",
+    },
     "deploy.target": {
         "ru": "цель: приложение {app_id} ({app_source}), проект {project_id} ({project_source})",
         "en": "target: application {app_id} ({app_source}), project {project_id} ({project_source})",
@@ -1885,6 +1969,10 @@ MESSAGES = {
         "ru": "приложения",
         "en": "applications",
     },
+    "cli.help.apps-description": {
+        "ru": "Управление приложениями. Задачи приложения находятся в отдельной группе: elemctl tasks list --app-id APP_ID [--limit N] [--since ISO] [--brief].",
+        "en": "Manage applications. Application tasks live in a separate group: elemctl tasks list --app-id APP_ID [--limit N] [--since ISO] [--brief].",
+    },
     "cli.help.apps-list": {
         "ru": "список приложений",
         "en": "list applications",
@@ -1932,6 +2020,26 @@ MESSAGES = {
     "cli.help.apps-apply": {
         "ru": "применить загруженную сборку к приложению и проверить, что она правда применилась",
         "en": "apply an uploaded assembly to an application and verify that it really landed",
+    },
+    "cli.help.apps-apply-check-rollback": {
+        "ru": "перед заменой проверить возможность возврата к текущей сборке приложения",
+        "en": "before replacing, check whether the application's current build can be restored",
+    },
+    "cli.help.apps-apply-rollback-archive": {
+        "ru": "локальный архив .xasm текущей сборки для проверки возможности возврата перед заменой",
+        "en": "local .xasm archive of the current build to verify rollback readiness before replacing",
+    },
+    "cli.help.apps-apply-restore-archive": {
+        "ru": "локальный архив .xasm для возврата к исходной сборке, если сервер уже удалил VERSION_ID",
+        "en": "local .xasm archive for restoring the original build when the server already deleted VERSION_ID",
+    },
+    "cli.help.apps-apply-project-id": {
+        "ru": "ид проекта для проверки списка сборок или загрузки архива возврата (по умолчанию из карточки приложения или ELEMENT_PROJECT_ID)",
+        "en": "project id for checking the build list or uploading a restore archive (default: from the application card or ELEMENT_PROJECT_ID)",
+    },
+    "cli.help.apps-apply-expected-commit": {
+        "ru": "ожидаемый хэш коммита при возврате из архива через --restore-archive",
+        "en": "expected commit hash when restoring from an archive with --restore-archive",
     },
     "cli.help.apps-ensure-apply": {
         "ru": "если приложение уже есть – применить ему указанную сборку (иначе только сообщается,"
@@ -2313,6 +2421,18 @@ MESSAGES = {
               "console answers 404 \"Application \"console\" not found\" (default 900; 0 – do "
               "not wait)",
     },
+    "cli.help.deploy-report": {
+        "ru": "записать итоговый JSON-отчет в файл UTF-8 при любом исходе (ok=true и ok=false) и не выводить строки хода работы в stderr",
+        "en": "write the final JSON report to a UTF-8 file on any outcome (ok=true and ok=false) and keep progress lines off stderr",
+    },
+    "cli.help.deploy-check-rollback": {
+        "ru": "перед заменой проверить возможность возврата к текущей сборке; при удаленном сервером ид без локального архива деплой останавливается до сборки",
+        "en": "before replacing, check whether the current build can be restored; stops before building when the previous id is gone and no local archive is available",
+    },
+    "cli.help.deploy-rollback-archive": {
+        "ru": "локальный архив .xasm текущей сборки для проверки возврата перед заменой (путь, SHA-256 и коммит)",
+        "en": "local .xasm archive of the current build to verify rollback readiness before replacing (path, SHA-256 and commit)",
+    },
     "cli.help.user-lists": {
         "ru": "списки пользователей и их настройки входа",
         "en": "user lists and their sign-in settings",
@@ -2507,12 +2627,13 @@ MESSAGES = {
         "en": "application tasks (the listing – tasks list [--app-id ID])",
     },
     "cli.help.tasks-forms": {
-        "ru": "Задачи приложений. Формы: elemctl tasks list [--app-id ИД] – перечень задач; "
-              "elemctl tasks get-group TASK_ID – статус групповой задачи. Ключ --app-id "
-              "принадлежит действию list и ставится после него.",
-        "en": "Application tasks. The forms: elemctl tasks list [--app-id ID] – the listing "
-              "of tasks; elemctl tasks get-group TASK_ID – the status of a task group. The "
-              "--app-id flag belongs to the list action and goes after it.",
+        "ru": "Задачи приложений. Формы: elemctl tasks list [--app-id ИД_ИЛИ_ИМЯ] [--limit N] "
+              "[--since ISO] [--brief] – перечень задач; elemctl tasks get-group TASK_ID – статус "
+              "групповой задачи. Ключ --app-id принадлежит действию list и ставится после него.",
+        "en": "Application tasks. The forms: elemctl tasks list [--app-id ID_OR_NAME] [--limit N] "
+              "[--since ISO] [--brief] – the listing of tasks; elemctl tasks get-group TASK_ID – "
+              "the status of a task group. The --app-id flag belongs to the list action and goes "
+              "after it.",
     },
     "cli.action-first": {
         "ru": "подсказка: у группы \"{group}\" сначала действие, потом его ключи – "
@@ -2521,12 +2642,24 @@ MESSAGES = {
               "it – elemctl {group} {first} ..., say (actions: {actions})",
     },
     "cli.help.tasks-list": {
-        "ru": "список задач приложений",
-        "en": "list application tasks",
+        "ru": "список задач приложений, сначала новые",
+        "en": "list application tasks, newest first",
     },
     "cli.help.tasks-list-app-id": {
-        "ru": "фильтр по приложению (на клиенте)",
-        "en": "filter by application (client-side)",
+        "ru": "фильтр по приложению – ид (UUID) либо точное имя (выполняется на клиенте)",
+        "en": "filter by application – id (UUID) or exact name (applied client-side)",
+    },
+    "cli.help.tasks-list-limit": {
+        "ru": "сколько последних задач показать (по умолчанию 5; 0 – все)",
+        "en": "how many latest tasks to show (default 5; 0 – all)",
+    },
+    "cli.help.tasks-list-since": {
+        "ru": "показать задачи не раньше указанной даты/времени ISO 8601 (например 2026-01-15T10:00:00Z)",
+        "en": "show tasks at or after an ISO 8601 date or time (for example 2026-01-15T10:00:00Z)",
+    },
+    "cli.help.tasks-list-brief": {
+        "ru": "краткие карточки: ид, приложение, тип операции, статус, время и ошибка",
+        "en": "brief cards: id, application, operation type, status, timestamps and error",
     },
     "cli.help.tasks-get-group": {
         "ru": "статус групповой задачи",

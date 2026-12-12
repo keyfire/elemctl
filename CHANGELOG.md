@@ -16,6 +16,36 @@ Run `python scripts/changelog-link.py <number>` to add the link and rebuild
 the generated site pages. This updates both language editions and their mirrors
 together.
 
+## 2026-12-12 – 0.55.0
+
+### Added
+
+- **Accept exact application names in `verify_deploy`, `deploy`, `apply_build` and
+  `list_app_tasks`.** Previously these commands and MCP tools required a UUID, while `get_app`
+  already resolved names. Now any non-UUID value is matched against the application list and
+  rejected when multiple names match.
+  ([#68](https://github.com/keyfire/elemctl/pull/68))
+
+- **Write deploy reports to a file with `elemctl deploy --report` and include `target` metadata.**
+  The `--report` option saves the UTF-8 JSON report on both success and failure and keeps progress
+  lines off `stderr`, avoiding error handling issues in PowerShell 5.1. Every deploy report now
+  carries a `target` object with the application, project and environment details.
+  ([#68](https://github.com/keyfire/elemctl/pull/68))
+
+- **Check rollback readiness before replacing a build and restore from a local archive.** Passing
+  `--check-rollback` or `--rollback-archive` to `deploy` and `apply_build` verifies whether the
+  current build is still on the server or matches a local `.xasm` file by SHA-256 and commit.
+  Restoring with `--restore-archive` and `--expected-commit` checks the commit, uploads the archive
+  and records both the manifest version and the new server build number.
+  ([#68](https://github.com/keyfire/elemctl/pull/68))
+
+### Changed
+
+- **Limit and filter `list_app_tasks` and `elemctl tasks list` output.** Both now return the five
+  newest tasks by default and accept `--limit` and `--since` filters, while MCP returns compact
+  cards unless `full=true` is set. The `apps` help text and a call to `apps tasks` now point to
+  `tasks list`. ([#68](https://github.com/keyfire/elemctl/pull/68))
+
 ## 2026-12-07 – 0.54.0
 
 ### Added

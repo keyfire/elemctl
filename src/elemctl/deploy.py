@@ -14,9 +14,16 @@ import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from pathlib import Path
 
 from . import i18n
-from .build import PROJECT_FILES, build_assembly, find_project_dir, read_project_meta
+from .build import (
+    PROJECT_FILES,
+    build_assembly,
+    describe_archive,
+    find_project_dir,
+    read_project_meta,
+)
 from .client import (
     ASSEMBLY_ID_KEYS,
     EXTENSION_KIND,
@@ -27,18 +34,27 @@ from .client import (
     extension_label,
     extract_assembly_id,
     is_extension_kind,
+    is_extension_project,
+    parse_iso_datetime,
 )
 from .errors import (
     ApiError,
+    ConfigError,
     ElemctlError,
     ServerStartingError,
     TransportError,
     UnknownMethodError,
 )
 from .probe import server_log_hint
-from .registry import ROUTE_PROJECT, remember_build, remembered_uploads, remembered_versions
+from .registry import (
+    ROUTE_PROJECT,
+    remember_build,
+    remember_upload,
+    remembered_uploads,
+    remembered_versions,
+)
 from .schema import review_tree
-from .versions import highest_version, server_may_keep, version_counter
+from .versions import highest_version, server_may_keep, version_base, version_counter
 
 __all__ = ["FAILED_TASK_STATUSES"]  # the name stays where importers already expect it
 
@@ -118,6 +134,11 @@ class DeployReport:
     # applied_version_id then name the build the extension runs.
     extension_project_id: str = ""
     extension: dict | None = None
+    # Target stand details and optional report file / rollback check or restore summary.
+    base_url: str = ""
+    env_file: str = ""
+    report_file: str = ""
+    rollback: dict | None = None
 
     def to_dict(self):
         """Render the report as a dict with kebab-case keys (for JSON output)."""
@@ -127,6 +148,15 @@ class DeployReport:
             "app-id-source": self.app_id_source,
             "project-id": self.project_id,
             "project-id-source": self.project_id_source,
+            "target": {
+                "app-id": self.app_id,
+                "app-name": self.app_name,
+                "app-id-source": self.app_id_source,
+                "project-id": self.project_id,
+                "project-id-source": self.project_id_source,
+                "base-url": self.base_url or None,
+                "env-file": self.env_file or None,
+            },
             "uri": self.uri,
             "status": self.status,
             "version": self.version,
@@ -149,7 +179,573 @@ class DeployReport:
             "hint": self.hint or None,
             "extension-project-id": self.extension_project_id or None,
             "extension": dict(self.extension) if self.extension is not None else None,
+            "report-file": self.report_file or None,
+            "rollback": dict(self.rollback) if self.rollback is not None else None,
         }
+
+
+@dataclass
+class RollbackCheck:
+    """Result of checking whether the currently running build can be restored after a swap.
+
+    A server deletes unused builds when an application finishes applying a new build, so an
+    operator doing a temporary swap needs either a live build id or a verified local archive
+    (path, sha256, commit and manifest-version) before replacing the running build.
+    """
+
+    previous_assembly_id: str = ""
+    previous_version: str = ""
+    previous_commit: str = ""
+    previous_commit_source: str = ""
+    project_id: str = ""
+    server_has_build: bool | None = None
+    archive: dict | None = None
+    archive_source: str = ""
+    commit_match: bool | None = None
+    version_match: bool | None = None
+    can_restore_by_id: bool = False
+    can_restore_from_archive: bool = False
+    ready: bool = False
+    warnings: list = field(default_factory=list)
+    problems: list = field(default_factory=list)
+
+    def to_dict(self):
+        return {
+            "mode": "check",
+            "previous-assembly-id": self.previous_assembly_id or None,
+            "previous-version": self.previous_version or None,
+            "previous-commit": self.previous_commit or None,
+            "previous-commit-source": self.previous_commit_source or None,
+            "project-id": self.project_id or None,
+            "server-has-build": self.server_has_build,
+            "archive": dict(self.archive) if self.archive is not None else None,
+            "archive-source": self.archive_source or None,
+            "commit-match": self.commit_match,
+            "version-match": self.version_match,
+            "can-restore-by-id": self.can_restore_by_id,
+            "can-restore-from-archive": self.can_restore_from_archive,
+            "ready": self.ready,
+            "warnings": list(self.warnings),
+            "problems": list(self.problems),
+        }
+
+
+def _resolve_app_id(client, app_id):
+    """Resolve an application name to a UUID when the client supports it."""
+    resolver = getattr(client, "resolve_app_id", None)
+    if callable(resolver):
+        return resolver(app_id)
+    return app_id
+
+
+def _find_listed_assembly(client, project_id, assembly_id):
+    """Look up an assembly card in project_id by id; return (card_or_None, listed_ok, error)."""
+    if not project_id or not assembly_id:
+        return None, False, ""
+    lister = getattr(client, "list_assemblies", None)
+    if not callable(lister):
+        return None, False, ""
+    try:
+        assemblies = lister(project_id)
+    except ServerStartingError:
+        raise
+    except Exception as error:
+        return None, False, str(error)
+    for item in assemblies or ():
+        if not isinstance(item, dict):
+            continue
+        if assembly_id in {str(item.get(key) or "") for key in ASSEMBLY_ID_KEYS}:
+            return item, True, ""
+    return None, True, ""
+
+
+def _find_listed_assembly_by_version(client, project_id, version):
+    """Look up an assembly card in project_id by version; return (card_or_None, listed_ok, error)."""
+    if not project_id or not version:
+        return None, False, ""
+    lister = getattr(client, "list_assemblies", None)
+    if not callable(lister):
+        return None, False, ""
+    try:
+        assemblies = lister(project_id)
+    except ServerStartingError:
+        raise
+    except Exception as error:
+        return None, False, str(error)
+    for item in assemblies or ():
+        if not isinstance(item, dict):
+            continue
+        if version in (item.get("assembly-version"), item.get("project-version")):
+            return item, True, ""
+    return None, True, ""
+
+
+def _detect_extension(client, project_id, project_dir, archive):
+    """Identify an extension swap from project_dir, archive manifest or project card.
+
+    Returns (vendor, name) for an extension (possibly ("", "") when only project_id tells
+    its kind), or None when replacing the main application build.
+    """
+    if project_dir:
+        try:
+            meta = read_project_meta(find_project_dir(project_dir))
+        except ElemctlError:
+            meta = None
+        if meta is not None:
+            return (meta.vendor, meta.name) if is_extension_kind(meta.kind) else None
+    if isinstance(archive, dict) and archive.get("kind"):
+        return (
+            (archive.get("vendor") or "", archive.get("name") or "")
+            if is_extension_kind(archive.get("kind"))
+            else None
+        )
+    if (
+        project_id
+        and callable(getattr(client, "get_project", None))
+        and is_extension_project(client, project_id)
+    ):
+        return ("", "")
+    return None
+
+
+def check_rollback(
+    client,
+    app_id,
+    *,
+    project_id="",
+    rollback_archive="",
+    project_dir=None,
+    extension=None,
+    log=None,
+):
+    """Check whether the application's currently running build can be restored later.
+
+    For an application build, reads source.project-version-id from the application card.
+    For an extension build, reads the currently applied version of that extension from the
+    application's extensions (Console API 2.1) and looks it up in the extension project.
+    Then verifies the server listing and either the explicit rollback_archive or a local
+    archive remembered by the upload registry.
+    """
+    log = log or (lambda message: None)
+    resolved_app = _resolve_app_id(client, app_id)
+
+    warnings = []
+    problems = []
+
+    archive = None
+    archive_source = ""
+    if rollback_archive:
+        archive_source = "flag"
+        try:
+            archive = describe_archive(rollback_archive)
+        except ElemctlError as error:
+            problems.append(str(error))
+
+    extension_info = (
+        extension if extension is not None
+        else _detect_extension(client, project_id, project_dir, archive)
+    )
+
+    previous_id = ""
+    previous_version = ""
+    resolved_project = str(project_id or "")
+    found = None
+    listed_ok = False
+    list_error = ""
+    extension_not_applied = False
+
+    if extension_info is not None:
+        ext_lister = getattr(client, "list_app_extensions", None)
+        extensions = None
+        if callable(ext_lister):
+            try:
+                extensions = ext_lister(resolved_app)
+            except ServerStartingError:
+                raise
+            except (UnknownMethodError, ApiError, TransportError) as error:
+                warnings.append(i18n.t(
+                    "deploy.rollback-extension-unverifiable",
+                    project=resolved_project or i18n.t("deploy.unknown"),
+                    reason=str(error),
+                ))
+        if extensions is not None:
+            entry = extension_entry(
+                extensions,
+                project_id=resolved_project,
+                vendor=extension_info[0],
+                name=extension_info[1],
+            )
+            if entry is None:
+                extension_not_applied = True
+            else:
+                previous_version = str(entry.get("assembly-version") or "")
+                resolved_project = str(resolved_project or entry.get("project-id") or "")
+                found, listed_ok, list_error = _find_listed_assembly_by_version(
+                    client, resolved_project, previous_version
+                )
+                if found is not None:
+                    previous_id = str(extract_assembly_id(found) or "")
+    else:
+        card = client.get_app(resolved_app) or {}
+        source = card.get("source") if isinstance(card.get("source"), dict) else {}
+        project = card.get("project") if isinstance(card.get("project"), dict) else {}
+        previous_id = str(source.get("project-version-id") or "")
+        previous_version = str(source.get("project-version") or "")
+        resolved_project = str(project_id or project.get("id") or source.get("image-id") or "")
+        found, listed_ok, list_error = _find_listed_assembly(
+            client, resolved_project, previous_id
+        )
+
+    server_has_build = (found is not None) if listed_ok else None
+    has_previous = bool(previous_id or previous_version)
+
+    previous_commit = ""
+    previous_commit_source = ""
+    remembered = remembered_uploads([previous_id]).get(previous_id) if previous_id else {}
+    remembered = remembered or {}
+    if found is not None and found.get("commit-id"):
+        previous_commit = str(found.get("commit-id") or "").strip()
+        previous_commit_source = "platform"
+    elif remembered.get("commit"):
+        previous_commit = str(remembered.get("commit") or "").strip()
+        previous_commit_source = "registry"
+
+    if list_error:
+        warnings.append(i18n.t("deploy.rollback-list-failed", error=list_error))
+
+    if archive is None and not rollback_archive and remembered.get("file"):
+        candidate = Path(str(remembered["file"]))
+        if candidate.is_file():
+            try:
+                archive = describe_archive(candidate)
+                archive_source = "registry"
+            except ElemctlError:
+                archive = None
+
+    commit_match = None
+    version_match = None
+    can_restore_from_archive = False
+
+    if archive is not None:
+        archive_commit = archive.get("commit") or ""
+        archive_version = archive.get("manifest-version") or ""
+        if previous_commit:
+            if not archive_commit:
+                commit_match = False
+                if archive_source == "flag":
+                    problems.append(i18n.t(
+                        "deploy.restore-archive-no-commit",
+                        expected=previous_commit,
+                        path=archive["path"],
+                    ))
+                else:
+                    archive = None
+                    archive_source = ""
+                    commit_match = None
+            else:
+                commit_match = archive_commit.lower() == previous_commit.lower()
+                if not commit_match:
+                    if archive_source == "flag":
+                        problems.append(i18n.t(
+                            "deploy.rollback-commit-mismatch",
+                            expected=previous_commit,
+                            actual=archive_commit,
+                            path=archive["path"],
+                        ))
+                    else:
+                        archive = None
+                        archive_source = ""
+                        commit_match = None
+        elif server_has_build is False and not archive_commit:
+            commit_match = False
+            if archive_source == "flag":
+                problems.append(i18n.t(
+                    "deploy.rollback-archive-no-commit",
+                    path=archive["path"],
+                ))
+            else:
+                archive = None
+                archive_source = ""
+                commit_match = None
+
+        if archive is not None and previous_version and archive_version:
+            version_match = archive_version == previous_version
+            if commit_match is None:
+                prev_base = version_base(previous_version) or previous_version
+                arch_base = version_base(archive_version) or archive_version
+                if prev_base != arch_base:
+                    if archive_source == "flag":
+                        problems.append(i18n.t(
+                            "deploy.rollback-version-mismatch",
+                            expected=previous_version,
+                            actual=archive_version,
+                            path=archive["path"],
+                        ))
+                    else:
+                        archive = None
+                        archive_source = ""
+                        version_match = None
+                elif has_previous:
+                    warnings.append(i18n.t(
+                        "deploy.rollback-commit-unverified",
+                        path=archive["path"],
+                        manifest_version=archive_version,
+                        running_version=previous_version,
+                    ))
+        elif archive is not None and commit_match is None and has_previous and not problems:
+            warnings.append(i18n.t(
+                "deploy.rollback-commit-unverified",
+                path=archive["path"],
+                manifest_version=archive_version or i18n.t("deploy.unknown"),
+                running_version=previous_version or i18n.t("deploy.unknown"),
+            ))
+
+        if archive is not None and not problems:
+            can_restore_from_archive = True
+            log(i18n.t(
+                "deploy.rollback-archive-ready",
+                path=archive["path"],
+                sha256=archive["sha256"],
+                commit=archive["commit"] or i18n.t("deploy.unknown"),
+                version=archive["manifest-version"] or i18n.t("deploy.unknown"),
+            ))
+
+    can_restore_by_id = bool(server_has_build)
+    if extension_not_applied and not rollback_archive:
+        warnings.append(i18n.t(
+            "deploy.rollback-no-previous-extension",
+            project=resolved_project or i18n.t("deploy.unknown"),
+        ))
+    elif not has_previous and not rollback_archive:
+        warnings.append(i18n.t("deploy.rollback-no-previous-build"))
+    elif server_has_build is False:
+        if can_restore_from_archive:
+            warnings.append(i18n.t(
+                "deploy.rollback-id-gone-archive-ok",
+                assembly_id=previous_id or previous_version,
+                path=archive["path"],
+            ))
+        elif not problems:
+            problems.append(i18n.t(
+                "deploy.rollback-unavailable",
+                assembly_id=previous_id or previous_version,
+                project_id=resolved_project or i18n.t("deploy.unknown"),
+            ))
+    elif server_has_build is True and not can_restore_from_archive and not problems:
+        warnings.append(i18n.t(
+            "deploy.rollback-server-only-warning",
+            assembly_id=previous_id or previous_version,
+            app_id=resolved_app,
+        ))
+
+    for warning in warnings:
+        log(warning)
+
+    ready = not problems and (
+        can_restore_from_archive
+        or can_restore_by_id
+        or not has_previous
+    )
+    if not ready and not problems:
+        problems.append(i18n.t(
+            "deploy.rollback-unavailable",
+            assembly_id=previous_id or previous_version or i18n.t("deploy.unknown"),
+            project_id=resolved_project or i18n.t("deploy.unknown"),
+        ))
+
+    return RollbackCheck(
+        previous_assembly_id=previous_id,
+        previous_version=previous_version,
+        previous_commit=previous_commit,
+        previous_commit_source=previous_commit_source,
+        project_id=resolved_project,
+        server_has_build=server_has_build,
+        archive=archive,
+        archive_source=archive_source,
+        commit_match=commit_match,
+        version_match=version_match,
+        can_restore_by_id=can_restore_by_id,
+        can_restore_from_archive=can_restore_from_archive,
+        ready=ready,
+        warnings=warnings,
+        problems=problems,
+    )
+
+
+def restore_from_archive(
+    client,
+    app_id,
+    archive_path,
+    *,
+    project_id="",
+    previous_assembly_id="",
+    expected_commit="",
+    env_file="",
+    log=None,
+):
+    """Restore an application to an original build, falling back to a local archive.
+
+    When previous_assembly_id is still listed on the server, applies it directly. When the
+    server already deleted that id (or none was given), verifies the archive commit against
+    the expected commit, uploads the archive into the project, applies the newly assigned
+    server assembly id, and distinguishes manifest-version from server-version in the report.
+    """
+    log = log or (lambda message: None)
+    started_at = datetime.now(timezone.utc)
+    resolved_app = _resolve_app_id(client, app_id)
+    archive = describe_archive(archive_path)
+
+    card = client.get_app(resolved_app) or {}
+    source = card.get("source") if isinstance(card.get("source"), dict) else {}
+    project = card.get("project") if isinstance(card.get("project"), dict) else {}
+    resolved_project = str(project_id or project.get("id") or source.get("image-id") or "")
+
+    found, listed_ok, _ = _find_listed_assembly(client, resolved_project, previous_assembly_id)
+    previous_on_server = (found is not None) if (previous_assembly_id and listed_ok) else None
+
+    remembered = (
+        remembered_uploads([previous_assembly_id]).get(previous_assembly_id)
+        if previous_assembly_id
+        else {}
+    ) or {}
+    expected_commit_value = str(
+        expected_commit
+        or (found.get("commit-id") if isinstance(found, dict) else "")
+        or remembered.get("commit")
+        or ""
+    ).strip()
+
+    archive_commit = archive.get("commit") or ""
+    commit_matched = None
+    if expected_commit_value:
+        if not archive_commit:
+            raise ElemctlError(i18n.t(
+                "deploy.restore-archive-no-commit",
+                expected=expected_commit_value,
+                path=archive["path"],
+            ))
+        if archive_commit.lower() != expected_commit_value.lower():
+            raise ElemctlError(i18n.t(
+                "deploy.restore-commit-mismatch",
+                expected=expected_commit_value,
+                actual=archive_commit,
+                path=archive["path"],
+            ))
+        commit_matched = True
+
+    manifest_ver = archive.get("manifest-version") or ""
+    if previous_assembly_id and found is not None:
+        restored_from = "server-id"
+        server_assembly_id = previous_assembly_id
+        server_version = str(
+            found.get("assembly-version") or found.get("project-version") or ""
+        )
+        client.apply_build(resolved_app, image_id=server_assembly_id, log=log)
+        log(i18n.t("deploy.restore-by-id", assembly_id=server_assembly_id))
+    else:
+        if not resolved_project:
+            raise ConfigError(i18n.t("cli.not-set", what=i18n.t("cli.require.project-id-flag")))
+        restored_from = "archive"
+        if previous_assembly_id:
+            log(i18n.t(
+                "deploy.restore-id-deleted",
+                previous_id=previous_assembly_id,
+                path=archive["path"],
+                sha256=archive["sha256"],
+                commit=archive_commit or i18n.t("deploy.unknown"),
+            ))
+        response = client.upload_assembly(
+            Path(archive["path"]).read_bytes(),
+            project_id=resolved_project,
+            commit_id=archive_commit or None,
+        )
+        server_assembly_id = str(extract_assembly_id(response) or "")
+        server_version = uploaded_version(response)
+        warning = remember_upload(
+            assembly_id=server_assembly_id,
+            project_id=resolved_project,
+            version=server_version or manifest_ver,
+            branch=archive.get("branch") or "",
+            commit=archive_commit,
+            dirty=None,
+            project_dir=None,
+            file=archive["path"],
+            stand=_stand(client),
+            command="apps apply --restore-archive",
+            app_id=resolved_app,
+            route=ROUTE_PROJECT,
+        )
+        if warning:
+            log(warning)
+        if server_assembly_id:
+            client.apply_build(resolved_app, image_id=server_assembly_id, log=log)
+        else:
+            client.apply_build(
+                resolved_app,
+                project_id=resolved_project,
+                assembly_version=server_version or manifest_ver,
+                log=log,
+            )
+        log(i18n.t(
+            "deploy.restore-uploaded",
+            server_id=server_assembly_id or i18n.t("deploy.unknown"),
+            server_version=server_version or i18n.t("deploy.unknown"),
+            manifest_version=manifest_ver or i18n.t("deploy.unknown"),
+        ))
+
+    try:
+        card = client.ensure_running(resolved_app, log=log)
+    except ApiError as error:
+        _add_server_log_hint(error)
+        raise
+
+    report = _verify(
+        client,
+        resolved_app,
+        card=card,
+        expected_version=manifest_ver,
+        expected_assembly_id=server_assembly_id,
+        since=started_at,
+        uploaded_version=server_version,
+        build=_BuiltBuild(
+            kind=archive.get("kind") or "",
+            project_id=resolved_project,
+            vendor=archive.get("vendor") or "",
+            name=archive.get("name") or "",
+        ),
+    )
+    id_changed = bool(
+        previous_assembly_id
+        and server_assembly_id
+        and server_assembly_id != previous_assembly_id
+    )
+    renumbered = (
+        server_version != manifest_ver
+        if (server_version and manifest_ver)
+        else None
+    )
+    report.assembly_id = server_assembly_id
+    report.assembly_version = server_version
+    report.renumbered = renumbered
+    report.project_id = resolved_project
+    report.base_url = _stand(client)
+    report.env_file = str(env_file or "")
+    report.rollback = {
+        "mode": "restore",
+        "restored-from": restored_from,
+        "previous-assembly-id": previous_assembly_id or None,
+        "previous-id-on-server": previous_on_server,
+        "server-assembly-id": server_assembly_id or None,
+        "id-changed": id_changed,
+        "manifest-version": manifest_ver or None,
+        "server-version": server_version or None,
+        "renumbered": renumbered,
+        "expected-commit": expected_commit_value or None,
+        "commit-matched": commit_matched,
+        "archive": archive,
+    }
+    _log_outcome(report, log)
+    return report
 
 
 def deploy_from_sources(
@@ -168,6 +764,9 @@ def deploy_from_sources(
     expected_app_uri="",
     allow_data_loss=False,
     server_start_timeout=SERVER_START_TIMEOUT,
+    env_file="",
+    check_rollback_ready=False,
+    rollback_archive="",
     log=None,
 ):
     """The full deploy cycle from sources, verifying that the build really applied.
@@ -195,6 +794,19 @@ def deploy_from_sources(
                 "deploy.target-verified", app_id=app_id,
                 name=card.get("name") or "", uri=card.get("uri") or "",
             ))
+        rollback_report = None
+        if check_rollback_ready or rollback_archive:
+            rb = check_rollback(
+                client,
+                app_id,
+                project_id=project_id,
+                rollback_archive=rollback_archive,
+                project_dir=project_dir,
+                log=log,
+            )
+            if not rb.ready:
+                raise ElemctlError("; ".join(rb.problems))
+            rollback_report = rb.to_dict()
         return _deploy_from_sources(
             client,
             app_id,
@@ -207,6 +819,8 @@ def deploy_from_sources(
             app_id_source=app_id_source,
             project_id_source=project_id_source,
             allow_data_loss=allow_data_loss,
+            env_file=env_file,
+            rollback_report=rollback_report,
             log=log,
         )
 
@@ -237,6 +851,8 @@ def _deploy_from_sources(
     app_id_source,
     project_id_source,
     allow_data_loss,
+    env_file="",
+    rollback_report=None,
     log,
 ):
     started_at = datetime.now(timezone.utc)
@@ -409,6 +1025,9 @@ def _deploy_from_sources(
     report.app_id_source = app_id_source or ""
     report.project_id = str(project_id or "")
     report.project_id_source = project_id_source or ""
+    report.base_url = _stand(client)
+    report.env_file = str(env_file or "")
+    report.rollback = rollback_report
     _log_outcome(report, log)
     return report
 
@@ -416,19 +1035,22 @@ def _deploy_from_sources(
 def verify_deploy(client, app_id, *, expected_version="", expected_assembly_id="", since=None, log=None):
     """A standalone check that the build applied (without deploying).
 
-    since - the moment before which task failures are ignored (old failures from
-    the history must not spoil the verdict). expected_assembly_id - the id of the
+    app_id accepts a UUID or an exact application name (resolved via client.resolve_app_id
+    when available). since - the moment before which task failures are ignored (old failures
+    from the history must not spoil the verdict). expected_assembly_id - the id of the
     uploaded build: comparing by it is reliable, unlike the version string.
     """
     log = log or (lambda message: None)
+    resolved_app = _resolve_app_id(client, app_id)
     report = _verify(
         client,
-        app_id,
+        resolved_app,
         card=None,
         expected_version=expected_version,
         expected_assembly_id=expected_assembly_id,
         since=since,
     )
+    report.base_url = _stand(client)
     _log_outcome(report, log)
     return report
 
@@ -1078,15 +1700,4 @@ def _log_outcome(report, log):
 
 def _parse_datetime(value):
     """Parse an ISO 8601 date (a Z suffix is allowed); treat a naive one as UTC."""
-    if not value or not isinstance(value, str):
-        return None
-    text = value.strip()
-    if text.endswith("Z"):
-        text = text[:-1] + "+00:00"
-    try:
-        parsed = datetime.fromisoformat(text)
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed
+    return parse_iso_datetime(value)
