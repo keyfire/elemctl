@@ -2342,3 +2342,281 @@ def test_deploy_cli_refuses_the_wrong_target_before_building(monkeypatch, tmp_pa
     output = capsys.readouterr()
     assert "demo-app" in output.err and "other-app" in output.err
     assert target.upload_kwargs is None and target.apply_calls == []
+
+
+# -- verify-deploy by name, tasks list filters, deploy --report, rollback ------
+
+
+def test_verify_deploy_cli_resolves_application_name(monkeypatch, capsys):
+    seen = {}
+
+    class NamedClient:
+        def resolve_app_id(self, name_or_id):
+            seen["asked"] = name_or_id
+            return "6b3a2f00-0000-0000-0000-000000000099"
+
+    class Report:
+        ok = True
+
+        def to_dict(self):
+            return {"ok": True, "app-id": "6b3a2f00-0000-0000-0000-000000000099", "applied": True}
+
+    def fake_verify(client, app_id, **kwargs):
+        seen["verified"] = app_id
+        return Report()
+
+    monkeypatch.setattr(cli, "make_client", lambda config: NamedClient())
+    monkeypatch.setattr(cli, "verify_deploy", fake_verify)
+
+    rc = cli.main(["verify-deploy", "demo-app", "--version-id", "asm-1"])
+    assert rc == 0
+    assert seen == {"asked": "demo-app", "verified": "6b3a2f00-0000-0000-0000-000000000099"}
+    assert json.loads(capsys.readouterr().out)["ok"] is True
+
+
+def test_tasks_list_limit_since_brief_and_app_name(monkeypatch, capsys):
+    resolved = []
+    sample = [
+        {
+            "id": f"t{i}",
+            "application-id": "app-uuid-1",
+            "operation-type": "UpdateApplication",
+            "status": "Completed" if i % 2 == 0 else "Failed",
+            "start-date": f"2026-06-0{i}T10:00:00Z",
+            "end-date": f"2026-06-0{i}T10:05:00Z",
+            "error-message": "compile error" if i % 2 == 1 else "",
+            "extra-blob": "x" * 200,
+        }
+        for i in range(1, 8)
+    ]
+
+    class FakeTaskClient:
+        def resolve_app_id(self, name_or_id):
+            resolved.append(name_or_id)
+            return "app-uuid-1"
+
+        def list_app_tasks(self, app_id=""):
+            assert app_id == "app-uuid-1"
+            return sample
+
+    monkeypatch.setattr(cli, "make_client", lambda config: FakeTaskClient())
+
+    # Default limit=5, newest first, brief mode, name resolved.
+    rc = cli.main(["tasks", "list", "--app-id", "demo-app", "--brief"])
+    assert rc == 0
+    captured = capsys.readouterr()
+    items = json.loads(captured.out)
+    assert resolved == ["demo-app"]
+    assert [item["id"] for item in items] == ["t7", "t6", "t5", "t4", "t3"]
+    assert set(items[0]) == {
+        "id", "application-id", "operation-type", "status",
+        "start-date", "end-date", "error-message",
+    }
+    assert "--limit" in captured.err
+
+    # --since filters and --limit 0 returns all matching without truncation notice.
+    rc = cli.main([
+        "tasks", "list", "--app-id", "demo-app",
+        "--since", "2026-06-05T00:00:00Z", "--limit", "0",
+    ])
+    assert rc == 0
+    captured = capsys.readouterr()
+    items = json.loads(captured.out)
+    assert [item["id"] for item in items] == ["t7", "t6", "t5"]
+    assert "extra-blob" in items[0]
+    assert captured.err == ""
+
+
+def test_tasks_list_rejects_invalid_since(monkeypatch, capsys):
+    class FakeTaskClient:
+        def list_app_tasks(self, app_id=""):
+            return []
+
+    monkeypatch.setattr(cli, "make_client", lambda config: FakeTaskClient())
+    rc = cli.main(["tasks", "list", "--since", "not-a-date"])
+    assert rc == 1
+    assert "not-a-date" in json.loads(capsys.readouterr().err)["error"]
+
+
+def test_apps_help_points_to_tasks_list_and_apps_tasks_gets_hint(capsys):
+    parser = cli.build_parser()
+    apps = cli._choices_of(parser, "command")["apps"]
+    assert "elemctl tasks list" in (apps.description or "")
+
+    with pytest.raises(SystemExit) as excinfo:
+        cli.main(["apps", "tasks"])
+    assert excinfo.value.code == 2
+    err = capsys.readouterr().err
+    assert "elemctl tasks list" in err
+
+
+def test_deploy_report_writes_utf8_file_and_leaves_stderr_empty_on_success(
+    monkeypatch, capsys, project_factory, tmp_path
+):
+    from tests.test_deploy import FakeDeployClient
+
+    class ConfiguredClient(FakeDeployClient):
+        config = type("Cfg", (), {"base_url": "https://stand.test"})()
+
+    monkeypatch.setattr(
+        cli, "make_client",
+        lambda config: ConfiguredClient(applied_version="1.0-1", applied_version_id="asm-777"),
+    )
+    report_file = tmp_path / "reports" / "deploy-ok.json"
+    rc = cli.main([
+        "deploy",
+        "--app-id", "app-1",
+        "--project-id", "proj-1",
+        "--project-dir", str(project_factory(repo_name="repo-rep-ok")),
+        "--output", str(tmp_path / "dist"),
+        "--build-version", "1.0-1",
+        "--report", str(report_file),
+    ])
+    captured = capsys.readouterr()
+    assert rc == 0
+    # Crucial for Windows PowerShell 5.1: empty stderr prevents NativeCommandError.
+    assert captured.err == ""
+    stdout_payload = json.loads(captured.out)
+    file_payload = json.loads(report_file.read_text(encoding="utf-8"))
+    assert stdout_payload == file_payload
+    assert stdout_payload["ok"] is True
+    assert stdout_payload["report-file"] == str(report_file.resolve())
+    assert stdout_payload["target"]["app-id"] == "app-1"
+    assert stdout_payload["target"]["project-id"] == "proj-1"
+    assert stdout_payload["target"]["base-url"] == "https://stand.test"
+    assert isinstance(stdout_payload["log"], list) and stdout_payload["log"]
+
+
+def test_deploy_report_writes_file_on_rollback_and_on_error(
+    monkeypatch, capsys, project_factory, tmp_path
+):
+    from tests.test_deploy import FakeDeployClient
+
+    # Silent rollback (ok=False, exit code 1)
+    monkeypatch.setattr(
+        cli, "make_client",
+        lambda config: FakeDeployClient(applied_version="1.0-0"),
+    )
+    rollback_report = tmp_path / "deploy-fail.json"
+    rc = cli.main([
+        "deploy",
+        "--app-id", "app-1",
+        "--project-id", "proj-1",
+        "--project-dir", str(project_factory(repo_name="repo-rep-fail")),
+        "--output", str(tmp_path / "dist2"),
+        "--build-version", "1.0-1",
+        "--report", str(rollback_report),
+    ])
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert captured.err == ""
+    file_payload = json.loads(rollback_report.read_text(encoding="utf-8"))
+    assert file_payload["ok"] is False
+    assert file_payload["report-file"] == str(rollback_report.resolve())
+
+    # Pre-check refusal exception (e.g. target mismatch) still writes report file WITH target
+    err_report = tmp_path / "deploy-err.json"
+    rc = cli.main([
+        "deploy",
+        "--app-id", "app-1",
+        "--project-id", "proj-1",
+        "--project-dir", str(tmp_path / "missing"),
+        "--expected-app-name", "wrong-app",
+        "--report", str(err_report),
+    ])
+    assert rc == 1
+    err_payload = json.loads(err_report.read_text(encoding="utf-8"))
+    assert err_payload["ok"] is False
+    assert err_payload["report-file"] == str(err_report.resolve())
+    assert err_payload["target"]["app-id"] == "app-1"
+    assert err_payload["target"]["project-id"] == "proj-1"
+    assert err_payload["target"]["app-id-source"] == "flag"
+    assert "wrong-app" in err_payload["error"]
+
+
+def test_deploy_dry_run_report_writes_file_with_target(project_factory, tmp_path, capsys):
+    report_file = tmp_path / "dry-run.json"
+    rc = cli.main([
+        "deploy",
+        "--dry-run",
+        "--app-id", "app-1",
+        "--project-id", "proj-1",
+        "--project-dir", str(project_factory(repo_name="repo-dry")),
+        "--output", str(tmp_path / "dist"),
+        "--report", str(report_file),
+    ])
+    captured = capsys.readouterr()
+    assert rc == 0
+    assert captured.err == ""
+    payload = json.loads(report_file.read_text(encoding="utf-8"))
+    assert payload["report-file"] == str(report_file.resolve())
+    assert payload["target"]["app-id"] == "app-1"
+
+
+def test_apps_apply_restore_archive_cli(monkeypatch, capsys, project_factory, tmp_path):
+    from elemctl.build import build_assembly
+    from tests.test_deploy import RollbackFakeClient
+
+    orig = build_assembly(
+        project_factory(repo_name="r-cli-orig"),
+        output_dir=tmp_path / "orig",
+        version="1.0-10",
+        branch="main",
+        commit="a1b2c3d4",
+    )
+    client = RollbackFakeClient(
+        applied_version="1.0-11",
+        applied_version_id="asm-temp",
+        assemblies=[],
+        upload_response={"id": "asm-restored-cli", "assembly-version": "1.0-15"},
+        after_apply_version="1.0-15",
+        after_apply_id="asm-restored-cli",
+    )
+    monkeypatch.setattr(cli, "make_client", lambda config: client)
+
+    rc = cli.main([
+        "apps", "apply", "app-1", "asm-old",
+        "--project-id", "proj-1",
+        "--restore-archive", str(orig.file),
+        "--expected-commit", "a1b2c3d4",
+    ])
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] is True
+    assert payload["rollback"]["restored-from"] == "archive"
+    assert payload["rollback"]["previous-assembly-id"] == "asm-old"
+    assert payload["rollback"]["server-assembly-id"] == "asm-restored-cli"
+    assert payload["rollback"]["manifest-version"] == "1.0-10"
+    assert payload["rollback"]["server-version"] == "1.0-15"
+    assert payload["rollback"]["id-changed"] is True
+    assert payload["rollback"]["commit-matched"] is True
+
+
+def test_select_app_tasks_rejects_negative_limit_and_preserves_tie_order(monkeypatch, capsys):
+    from elemctl.client import select_app_tasks
+    from elemctl.errors import ConfigError
+
+    with pytest.raises(ConfigError, match="-1"):
+        select_app_tasks([], limit=-1)
+
+    tasks = [
+        {"id": "tie-1", "start-date": "2026-06-05T10:00:00Z"},
+        {"id": "tie-2", "start-date": "2026-06-05T10:00:00Z"},
+        {"id": "older", "start-date": "2026-06-01T10:00:00Z"},
+        {"id": "nodate-1"},
+        {"id": "nodate-2"},
+        {"id": "newest", "start-date": "2026-06-09T10:00:00Z"},
+    ]
+    selected = select_app_tasks(tasks, limit=0)
+    assert [item["id"] for item in selected["items"]] == [
+        "newest", "tie-1", "tie-2", "older", "nodate-1", "nodate-2",
+    ]
+
+    class FakeTaskClient:
+        def list_app_tasks(self, app_id=""):
+            return []
+
+    monkeypatch.setattr(cli, "make_client", lambda config: FakeTaskClient())
+    rc = cli.main(["tasks", "list", "--limit", "-3"])
+    assert rc == 1
+    assert "-3" in json.loads(capsys.readouterr().err)["error"]

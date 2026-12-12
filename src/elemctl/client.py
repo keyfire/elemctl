@@ -12,6 +12,7 @@ import json
 import re
 import time
 import zipfile
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
@@ -627,6 +628,91 @@ def applied_build(client, card):
             # method - leaves the answer to the registry.
             pass
     return brief_assembly(assembly, remembered_uploads([applied_id]).get(applied_id))
+
+
+def parse_iso_datetime(value):
+    """Parse an ISO 8601 date or timestamp (Z suffix allowed); treat naive values as UTC."""
+    if not value or not isinstance(value, str):
+        return None
+    text = value.strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+_TASK_TIME_KEYS = ("start-date", "end-date", "finish-date", "created")
+
+
+def _task_timestamp(task):
+    """The parsed timestamp of an application task card, or None when absent."""
+    if not isinstance(task, dict):
+        return None
+    for key in _TASK_TIME_KEYS:
+        parsed = parse_iso_datetime(task.get(key))
+        if parsed is not None:
+            return parsed
+    return None
+
+
+def brief_task(task):
+    """A brief application task card: type, status, timestamps and error."""
+    if not isinstance(task, dict):
+        return {}
+    return {
+        "id": task.get("id"),
+        "application-id": task.get("application-id"),
+        "operation-type": task.get("operation-type"),
+        "status": task.get("status"),
+        "start-date": task.get("start-date"),
+        "end-date": task.get("end-date") or task.get("finish-date"),
+        "error-message": task.get("error-message"),
+    }
+
+
+def select_app_tasks(tasks, *, since=None, limit=0):
+    """Filter application tasks by since, order newest first, and apply limit.
+
+    Returns {"items": [...], "total": int, "shown": int}. total is the number of
+    tasks matching since before limit is applied. limit == 0 keeps all matches;
+    negative limit raises ConfigError. Ties and dateless tasks preserve input order.
+    """
+    if limit is not None and limit < 0:
+        raise ConfigError(i18n.t("client.invalid-limit", value=limit))
+
+    since_dt = None
+    if isinstance(since, datetime):
+        since_dt = since if since.tzinfo is not None else since.replace(tzinfo=timezone.utc)
+    elif isinstance(since, str) and since.strip():
+        since_dt = parse_iso_datetime(since)
+        if since_dt is None:
+            raise ConfigError(i18n.t("client.invalid-since", value=since))
+
+    entries = []
+    for index, task in enumerate(tasks or ()):
+        if not isinstance(task, dict):
+            continue
+        stamp = _task_timestamp(task)
+        if since_dt is not None and (stamp is None or stamp < since_dt):
+            continue
+        entries.append((stamp, index, task))
+
+    entries.sort(
+        key=lambda item: (
+            0 if item[0] is not None else 1,
+            -item[0].timestamp() if item[0] is not None else 0.0,
+            item[1],
+        )
+    )
+    ordered = [item[2] for item in entries]
+    total = len(ordered)
+    shown = ordered[:limit] if limit and limit > 0 else ordered
+    return {"items": shown, "total": total, "shown": len(shown)}
 
 
 def assembly_label(assembly_id, version=None):

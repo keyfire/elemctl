@@ -971,7 +971,10 @@ def test_a_broken_plugin_leaves_the_server_serving(monkeypatch, capsys):
 # that still matches this table is the proof that supporting the other major
 # changed no declaration.
 EXPECTED_TOOL_PARAMETERS = {
-    "apply_build": ("app_id env_file version_id", "app_id version_id"),
+    "apply_build": (
+        "app_id check_rollback env_file expected_commit project_id restore_archive rollback_archive version_id",
+        "app_id version_id",
+    ),
     "build_assembly": ("output_dir project_dir version", ""),
     "configure_user_list": ("app_id env_file list_id password_login self_registration", ""),
     "create_app": (
@@ -981,7 +984,7 @@ EXPECTED_TOOL_PARAMETERS = {
     "debug_info": ("app_id env_file", "app_id"),
     "delete_app": ("app_id env_file", "app_id"),
     "deploy": (
-        "allow_data_loss app_id branch env_file expected_app_name expected_app_uri project_dir project_id server_start_timeout "
+        "allow_data_loss app_id branch check_rollback env_file expected_app_name expected_app_uri project_dir project_id rollback_archive server_start_timeout "
         "version",
         "app_id project_id",
     ),
@@ -994,7 +997,7 @@ EXPECTED_TOOL_PARAMETERS = {
     "get_app": ("app_id env_file", "app_id"),
     "get_build": ("env_file project_id version", "project_id version"),
     "inspect_assembly": ("file", "file"),
-    "list_app_tasks": ("app_id env_file", ""),
+    "list_app_tasks": ("app_id env_file full limit since", ""),
     "list_app_users": ("app_id env_file", "app_id"),
     "list_apps": ("brief env_file include_deleted name status", ""),
     "list_branches": ("env_file name project_id", ""),
@@ -2724,7 +2727,10 @@ def test_plugin_and_core_tools_run_concurrently_together(monkeypatch):
     assert unblocked == [True]
     assert events == ["core-done", "plugin-done"]
     assert json.loads(call_result_content(slow_result)[0].text) == {"ok": True, "log": []}
-    assert json.loads(call_result_content(fast_result)[0].text) == {"id": "t1"}
+    fast_payload = json.loads(call_result_content(fast_result)[0].text)
+    assert fast_payload["total"] == 1
+    assert fast_payload["shown"] == 1
+    assert fast_payload["tasks"][0]["id"] == "t1"
 
 
 # --- Plugin CommandContext.env_file propagation in MCP ------------------------------------
@@ -2861,3 +2867,226 @@ def test_add_plugin_tools_offloads_on_bare_mcp_server(monkeypatch):
     assert events == ["fast-done", "slow-done"]
     assert json.loads(call_result_content(slow_result)[0].text) == {"step": "slow", "log": []}
     assert json.loads(call_result_content(fast_result)[0].text) == {"step": "fast", "log": []}
+
+
+# --- verify_deploy by name, list_app_tasks filters, rollback in deploy/apply_build ---
+
+
+def test_mcp_verify_deploy_resolves_application_name(monkeypatch):
+    resolved_calls = []
+
+    class NamedClient:
+        def resolve_app_id(self, name_or_id):
+            resolved_calls.append(name_or_id)
+            return "6b3a2f00-0000-0000-0000-000000000077"
+
+    server = _server_on(monkeypatch, NamedClient())
+    verify_calls = _stub_mcp_verify(monkeypatch, ok=True)
+
+    result = asyncio.run(
+        server.call_tool("verify_deploy", {"app_id": "demo-app", "expected_assembly_id": "asm-1"})
+    )
+    payload = json.loads(call_result_content(result)[0].text)
+    assert payload["ok"] is True
+    assert resolved_calls == ["demo-app"]
+    assert verify_calls[0][0] == "6b3a2f00-0000-0000-0000-000000000077"
+
+
+def test_mcp_list_app_tasks_limit_since_brief_full_and_name(monkeypatch):
+    seen_app = []
+    sample = [
+        {
+            "id": f"t{i}",
+            "application-id": "app-uuid-5",
+            "operation-type": "UpdateApplication",
+            "status": "Completed" if i < 7 else "Failed",
+            "start-date": f"2026-07-0{i}T08:00:00Z",
+            "end-date": f"2026-07-0{i}T08:02:00Z",
+            "error-message": "boom" if i == 7 else "",
+            "large-detail": "z" * 100,
+        }
+        for i in range(1, 8)
+    ]
+
+    class TaskClient:
+        def resolve_app_id(self, name_or_id):
+            seen_app.append(name_or_id)
+            return "app-uuid-5"
+
+        def list_app_tasks(self, app_id=""):
+            assert app_id == "app-uuid-5"
+            return sample
+
+    server = _server_on(monkeypatch, TaskClient())
+
+    # Default: limit=5, brief (full=False), newest first
+    res = asyncio.run(server.call_tool("list_app_tasks", {"app_id": "demo-app"}))
+    payload = json.loads(call_result_content(res)[0].text)
+    assert seen_app == ["demo-app"]
+    assert payload["total"] == 7
+    assert payload["shown"] == 5
+    assert [t["id"] for t in payload["tasks"]] == ["t7", "t6", "t5", "t4", "t3"]
+    assert "large-detail" not in payload["tasks"][0]
+    assert payload["tasks"][0]["error-message"] == "boom"
+
+    # since + limit=0 + full=True
+    res_full = asyncio.run(
+        server.call_tool(
+            "list_app_tasks",
+            {"app_id": "demo-app", "since": "2026-07-06T00:00:00Z", "limit": 0, "full": True},
+        )
+    )
+    payload_full = json.loads(call_result_content(res_full)[0].text)
+    assert payload_full["total"] == 2
+    assert payload_full["shown"] == 2
+    assert [t["id"] for t in payload_full["tasks"]] == ["t7", "t6"]
+    assert "large-detail" in payload_full["tasks"][0]
+
+
+def test_mcp_apply_build_restore_archive_distinguishes_manifest_and_server_version(
+    monkeypatch, project_factory, tmp_path
+):
+    from elemctl.build import build_assembly
+    from tests.test_deploy import RollbackFakeClient
+
+    orig = build_assembly(
+        project_factory(repo_name="r-mcp-orig"),
+        output_dir=tmp_path / "orig",
+        version="1.0-10",
+        branch="main",
+        commit="beef5678",
+    )
+    fake = RollbackFakeClient(
+        applied_version="1.0-11",
+        applied_version_id="asm-temp",
+        assemblies=[],
+        upload_response={"id": "asm-restored-mcp", "assembly-version": "1.0-16"},
+        after_apply_version="1.0-16",
+        after_apply_id="asm-restored-mcp",
+    )
+    server = _server_on(monkeypatch, fake)
+
+    res = asyncio.run(
+        server.call_tool(
+            "apply_build",
+            {
+                "app_id": "app-1",
+                "version_id": "asm-old",
+                "project_id": "proj-1",
+                "restore_archive": str(orig.file),
+                "expected_commit": "beef5678",
+            },
+        )
+    )
+    payload = json.loads(call_result_content(res)[0].text)
+    assert payload["ok"] is True
+    assert payload["rollback"]["restored-from"] == "archive"
+    assert payload["rollback"]["previous-assembly-id"] == "asm-old"
+    assert payload["rollback"]["server-assembly-id"] == "asm-restored-mcp"
+    assert payload["rollback"]["manifest-version"] == "1.0-10"
+    assert payload["rollback"]["server-version"] == "1.0-16"
+    assert payload["rollback"]["id-changed"] is True
+    assert payload["rollback"]["commit-matched"] is True
+    assert payload["rollback"]["archive"]["path"] == str(orig.file.resolve())
+    assert len(payload["rollback"]["archive"]["sha256"]) == 64
+
+
+def test_mcp_deploy_with_rollback_archive_checks_before_building(
+    monkeypatch, project_factory, tmp_path
+):
+    from elemctl.build import build_assembly
+    from tests.test_deploy import RollbackFakeClient
+
+    orig = build_assembly(
+        project_factory(repo_name="r-mcp-dep-orig"),
+        output_dir=tmp_path / "orig",
+        version="1.0-10",
+        branch="main",
+        commit="1111aaaa",
+    )
+    fake = RollbackFakeClient(
+        applied_version="1.0-10",
+        applied_version_id="asm-old",
+        assemblies=[{"id": "asm-old", "assembly-version": "1.0-10", "commit-id": "1111aaaa"}],
+        upload_response={"id": "asm-new", "assembly-version": "1.0-11"},
+        after_apply_version="1.0-11",
+        after_apply_id="asm-new",
+    )
+    server = _server_on(monkeypatch, fake)
+
+    res = asyncio.run(
+        server.call_tool(
+            "deploy",
+            {
+                "app_id": "app-1",
+                "project_id": "proj-1",
+                "project_dir": str(project_factory(repo_name="r-mcp-dep-new")),
+                "version": "1.0-11",
+                "rollback_archive": str(orig.file),
+            },
+        )
+    )
+    payload = json.loads(call_result_content(res)[0].text)
+    assert payload["ok"] is True
+    assert payload["rollback"]["ready"] is True
+    assert payload["rollback"]["commit-match"] is True
+    assert payload["rollback"]["archive"]["commit"] == "1111aaaa"
+    assert payload["target"]["app-id"] == "app-1"
+
+
+def test_mcp_verify_deploy_tolerates_stub_without_resolve_app_id(monkeypatch):
+    """verify_deploy falls back cleanly when a test double does not define resolve_app_id."""
+    class MinimalClient:
+        pass
+
+    server = _server_on(monkeypatch, MinimalClient())
+    verify_calls = _stub_mcp_verify(monkeypatch, ok=True)
+
+    result = asyncio.run(server.call_tool("verify_deploy", {"app_id": "app-minimal"}))
+    payload = json.loads(call_result_content(result)[0].text)
+    assert payload["ok"] is True
+    assert verify_calls[0][0] == "app-minimal"
+
+
+def test_mcp_deploy_resolves_name_inside_server_wait(monkeypatch, project_factory, tmp_path):
+    """MCP deploy does not call resolve_app_id before entering deploy_from_sources's server_wait."""
+    import contextlib
+    from tests.test_deploy import FakeDeployClient
+
+    in_wait_at_resolve = []
+
+    class StartingClient(FakeDeployClient):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self.in_wait = False
+
+        @contextlib.contextmanager
+        def waiting_for_server(self, timeout, log=None):
+            self.in_wait = True
+            try:
+                yield
+            finally:
+                self.in_wait = False
+
+        def resolve_app_id(self, name_or_id):
+            in_wait_at_resolve.append(self.in_wait)
+            return "app-uuid-from-wait" if name_or_id == "demo-app" else name_or_id
+
+    server = _server_on(
+        monkeypatch, StartingClient(applied_version="1.0-1", applied_version_id="asm-777")
+    )
+    res = asyncio.run(
+        server.call_tool(
+            "deploy",
+            {
+                "app_id": "demo-app",
+                "project_id": "proj-1",
+                "project_dir": str(project_factory(repo_name="r-mcp-wait")),
+                "version": "1.0-1",
+            },
+        )
+    )
+    payload = json.loads(call_result_content(res)[0].text)
+    assert payload["ok"] is True
+    assert payload["app-id"] == "app-uuid-from-wait"
+    assert in_wait_at_resolve == [True]

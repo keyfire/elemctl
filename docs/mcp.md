@@ -31,7 +31,7 @@ The server reads connection credentials from the same `ELEMENT_*` variables / `.
 | `start_app` | Start an application. |
 | `stop_app` | Stop an application. |
 | `delete_app` | Permanently delete an application and its data. Recreating it produces a different URL. |
-| `list_app_tasks` | List application tasks, optionally filtered by `app_id`. |
+| `list_app_tasks` | List application tasks, newest first, with optional `app_id`, `limit`, `since` and `full` parameters. |
 | `debug_info` | Get `debug-token` and `debug-address` for debugging. Debugging must be enabled on the server. |
 | `list_spaces` | List spaces. |
 | `list_projects` | List projects with an optional name filter. |
@@ -42,8 +42,8 @@ The server reads connection credentials from the same `ELEMENT_*` variables / `.
 | `deploy` | Build, upload and apply sources, then verify the result. `ok` reports success; `problems` and `log` contain details. |
 | `probe` | Check compilation in a temporary application. Errors include the file, line and column; created objects are removed unless `keep` is set. |
 | `probe_cleanup` | Delete a temporary probe application, its build and its project if empty. `app_id` accepts one id or a list; each application has a separate report. |
-| `apply_build` | Apply an uploaded build to an application by the build id. |
-| `verify_deploy` | Check failed tasks, the actual applied build and uri availability. An extension build is checked against the application extensions. |
+| `apply_build` | Apply an uploaded build by id; supports rollback readiness check and restoring from an archive if the server deleted the previous id. |
+| `verify_deploy` | Check failed tasks, the actual applied build and uri availability. Accepts an application id or exact name; extension builds are checked against application extensions. |
 | `list_user_lists` | List user lists, optionally filtered by a presentation substring in `name`. |
 | `configure_user_list` | Configure self-registration and password sign-in. Without flags, return the current state. |
 | `list_app_users` | List users with their user list, id, presentation, administrator and token-access flags, plus a total. The Console API does not return a login. |
@@ -103,9 +103,16 @@ manually, and `summary` identifies a gap in their numbers as a deletion.
 `get_build` returns one complete card. The Console API method is addressed by
 build version. When an id is supplied, the version is first resolved through the build list.
 
-`get_app`, `delete_app`, `start_app`, `stop_app` and `debug_info` accept an
-application id (UUID) or exact name. A value that is not UUID-shaped is looked up
-in the list. Multiple matches produce an error.
+`get_app`, `delete_app`, `start_app`, `stop_app`, `debug_info`, `verify_deploy`,
+`deploy`, `apply_build` and `list_app_tasks` accept an application id (UUID) or exact
+name. A value that is not UUID-shaped is looked up in the list. Multiple matches produce
+an error.
+
+By default, `list_app_tasks` returns the five newest tasks in brief form (`id`,
+`application-id`, `operation-type`, `status`, `start-date`, `end-date` and
+`error-message`), inside `{total, shown, tasks}`. Set `limit` to change the count (`0`
+removes the limit), `since` to filter by an ISO 8601 date or timestamp, and `full=true`
+to receive full server task cards.
 
 ### Application creation and verification
 
@@ -138,7 +145,18 @@ For `deploy`, `allow_data_loss` permits changes rejected by the schema check:
 narrowing, a type change or removal of an entire catalog. It corresponds to
 `--allow-data-loss` in the CLI. If the server is starting, the wait is limited
 to `server_start_timeout` seconds, 900 by default. Optional `expected_app_name`
-and `expected_app_uri` check the deployment target before building.
+and `expected_app_uri` check the deployment target before building. The report
+includes a `target` object with the application, project and environment details.
+
+Before replacing a build temporarily, `check_rollback` and `rollback_archive` on
+`deploy` and `apply_build` check whether the currently running build can be restored:
+they inspect whether the previous build id is still listed on the server and report
+the archive path, SHA-256 and commit. If the server already deleted the previous id
+and no matching local archive is provided, the operation stops before building or
+applying. When restoring via `apply_build(..., restore_archive=...)` after the server
+deleted `version_id`, the tool verifies the archive commit, uploads the archive, applies
+the new build id and records both `manifest-version` and the new server number
+(`server-version`, `server-assembly-id`) in `rollback`.
 
 With `keep`, `probe` retains the objects it creates and includes a cleanup command in the report when an application id is available; otherwise `command` is null. `probe_cleanup` also removes objects left after interrupted cleanup.
 The local upload registry identifies probe applications, including those with

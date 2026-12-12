@@ -78,6 +78,8 @@ usage: elemctl token [-h]
 
 ## `elemctl apps`
 
+Управление приложениями. Задачи приложения находятся в отдельной группе: elemctl tasks list `--app-id` APP_ID [`--limit` N] [`--since` ISO] [`--brief`].
+
 ```bash
 usage: elemctl apps [-h] действие ...
 ```
@@ -225,7 +227,10 @@ usage: elemctl apps ensure [-h] [--project-id PROJECT_ID] [--version-id VERSION_
 ### `elemctl apps apply`
 
 ```bash
-usage: elemctl apps apply [-h] [--app-id APP_ID] [APP_ID] VERSION_ID
+usage: elemctl apps apply [-h] [--app-id APP_ID] [--check-rollback] [--rollback-archive FILE]
+                          [--restore-archive FILE] [--project-id PROJECT_ID]
+                          [--expected-commit EXPECTED_COMMIT]
+                          [APP_ID] VERSION_ID
 ```
 
 **Аргументы**
@@ -241,6 +246,11 @@ usage: elemctl apps apply [-h] [--app-id APP_ID] [APP_ID] VERSION_ID
 |---|---|
 | `-h, --help` | показать эту справку и выйти |
 | `--app-id APP_ID` | то же приложение ключом: deploy и apps ensure принимают только эту форму |
+| `--check-rollback` | перед заменой проверить возможность возврата к текущей сборке приложения |
+| `--rollback-archive FILE` | локальный архив .xasm текущей сборки для проверки возможности возврата перед заменой |
+| `--restore-archive FILE` | локальный архив .xasm для возврата к исходной сборке, если сервер уже удалил VERSION_ID |
+| `--project-id PROJECT_ID` | ид проекта для проверки списка сборок или загрузки архива возврата (по умолчанию из карточки приложения или ELEMENT_PROJECT_ID) |
+| `--expected-commit EXPECTED_COMMIT` | ожидаемый хэш коммита при возврате из архива через `--restore-archive` |
 
 ### `elemctl apps delete`
 
@@ -647,7 +657,8 @@ usage: elemctl deploy [-h] [--expected-app-name EXPECTED_APP_NAME]
                       [--project-id PROJECT_ID] [--project-dir PROJECT_DIR] [--output OUTPUT]
                       [--build-version BUILD_VERSION] [--branch BRANCH] [--commit COMMIT]
                       [--dry-run] [--require-clean] [--allow-data-loss]
-                      [--server-start-timeout SERVER_START_TIMEOUT]
+                      [--server-start-timeout SERVER_START_TIMEOUT] [--report FILE]
+                      [--check-rollback] [--rollback-archive FILE]
 ```
 
 **Параметры**
@@ -668,6 +679,9 @@ usage: elemctl deploy [-h] [--expected-app-name EXPECTED_APP_NAME]
 | `--require-clean` | прервать развертывание, если в каталоге проекта есть незакоммиченные изменения |
 | `--allow-data-loss` | разрешить пересоздание или удаление данных: сужение длины, смену типа реквизита объекта или табличной части, удаление справочника, документа или регистра, включая пересоздание с новым Ид; без флага выполнение останавливается до сборки. Удаление реквизита или табличной части не требует флага: перед сборкой выводится предупреждение, затем выполнение продолжается |
 | `--server-start-timeout SERVER_START_TIMEOUT` | сколько секунд ждать сервер 1С:Элемент, пока он стартует и его консоль отвечает 404 "Application "console" not found" (по умолчанию 900; 0 – не ждать) |
+| `--report FILE` | записать итоговый JSON-отчет в файл UTF-8 при любом исходе (ok=true и ok=false) и не выводить строки хода работы в stderr |
+| `--check-rollback` | перед заменой проверить возможность возврата к текущей сборке; при удаленном сервером ид без локального архива деплой останавливается до сборки |
+| `--rollback-archive FILE` | локальный архив .xasm текущей сборки для проверки возврата перед заменой (путь, SHA-256 и коммит) |
 
 ## `elemctl user-lists`
 
@@ -1031,7 +1045,7 @@ usage: elemctl dumps get [-h] APP_ID DUMP_ID
 
 ## `elemctl tasks`
 
-Задачи приложений. Формы: elemctl tasks list [`--app-id` ИД] – перечень задач; elemctl tasks get-group TASK_ID – статус групповой задачи. Ключ `--app-id` принадлежит действию list и ставится после него.
+Задачи приложений. Формы: elemctl tasks list [`--app-id` ИД_ИЛИ_ИМЯ] [`--limit` N] [`--since` ISO] [`--brief`] – перечень задач; elemctl tasks get-group TASK_ID – статус групповой задачи. Ключ `--app-id` принадлежит действию list и ставится после него.
 
 ```bash
 usage: elemctl tasks [-h] действие ...
@@ -1041,7 +1055,7 @@ usage: elemctl tasks [-h] действие ...
 
 | Параметр | Описание |
 |---|---|
-| `list` | список задач приложений |
+| `list` | список задач приложений, сначала новые |
 | `get-group` | статус групповой задачи |
 
 **Параметры**
@@ -1053,7 +1067,7 @@ usage: elemctl tasks [-h] действие ...
 ### `elemctl tasks list`
 
 ```bash
-usage: elemctl tasks list [-h] [--app-id APP_ID]
+usage: elemctl tasks list [-h] [--app-id APP_ID] [--limit LIMIT] [--since SINCE] [--brief]
 ```
 
 **Параметры**
@@ -1061,7 +1075,10 @@ usage: elemctl tasks list [-h] [--app-id APP_ID]
 | Параметр | Описание |
 |---|---|
 | `-h, --help` | показать эту справку и выйти |
-| `--app-id APP_ID` | фильтр по приложению (на клиенте) |
+| `--app-id APP_ID` | фильтр по приложению – ид (UUID) либо точное имя (выполняется на клиенте) |
+| `--limit LIMIT` | сколько последних задач показать (по умолчанию 5; 0 – все) |
+| `--since SINCE` | показать задачи не раньше указанной даты/времени ISO 8601 (например 2026-01-15T10:00:00Z) |
+| `--brief` | краткие карточки: ид, приложение, тип операции, статус, время и ошибка |
 
 ### `elemctl tasks get-group`
 

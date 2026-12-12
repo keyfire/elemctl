@@ -42,6 +42,7 @@ from .client import (
     assembly_label,
     brief_app,
     brief_assemblies,
+    brief_task,
     build_owner,
     builds_summary,
     extract_assembly_id,
@@ -50,13 +51,16 @@ from .client import (
     project_label,
     project_names,
     repeated_values,
+    select_app_tasks,
     sign_in_hint,
     token_access_each,
     uploaded_project,
 )
 from .config import Config, ensure_env_file_exists
 from .deploy import (
+    check_rollback,
     deploy_from_sources,
+    restore_from_archive,
     running_build,
     server_wait,
     uploaded_version,
@@ -535,7 +539,39 @@ def cmd_apps_apply(args):
     app_id = client.resolve_app_id(
         _require(_app_ref(args), config.app_id, i18n.t("cli.require.app-id-arg"))
     )
+    project_id = getattr(args, "project_id", None) or config.project_id or ""
+    restore_archive = getattr(args, "restore_archive", None) or ""
+    if restore_archive:
+        report = restore_from_archive(
+            client,
+            app_id,
+            restore_archive,
+            project_id=project_id,
+            previous_assembly_id=args.version_id,
+            expected_commit=getattr(args, "expected_commit", None) or "",
+            env_file=args.env_file or "",
+            log=_progress,
+        )
+        _emit(report.to_dict())
+        return 0 if report.ok else 1
+
+    rollback_report = None
+    rollback_archive = getattr(args, "rollback_archive", None) or ""
+    if getattr(args, "check_rollback", False) or rollback_archive:
+        rb = check_rollback(
+            client,
+            app_id,
+            project_id=project_id,
+            rollback_archive=rollback_archive,
+            log=_progress,
+        )
+        if not rb.ready:
+            raise ElemctlError("; ".join(rb.problems))
+        rollback_report = rb.to_dict()
+
     report = _apply_and_verify(client, app_id, args.version_id)
+    if rollback_report is not None:
+        report.rollback = rollback_report
     _emit(report.to_dict())
     return 0 if report.ok else 1
 
@@ -1194,64 +1230,127 @@ def _dry_run_target(args):
         return {}
     app_id = args.app_id or config.app_id or ""
     project_id = args.project_id or config.project_id or ""
+    app_id_source = "flag" if args.app_id else "env" if app_id else ""
+    project_id_source = "flag" if args.project_id else "env" if project_id else ""
+    base_url = getattr(config, "base_url", "") or ""
+    env_file = getattr(args, "env_file", None) or ""
     return {
         "app-id": app_id,
-        "app-id-source": ("flag" if args.app_id else "env" if app_id else ""),
+        "app-id-source": app_id_source,
         "project-id": project_id,
-        "project-id-source": ("flag" if args.project_id else "env" if project_id else ""),
+        "project-id-source": project_id_source,
+        "target": {
+            "app-id": app_id,
+            "app-name": "",
+            "app-id-source": app_id_source,
+            "project-id": project_id,
+            "project-id-source": project_id_source,
+            "base-url": base_url or None,
+            "env-file": env_file or None,
+        },
     }
 
 
-def cmd_deploy(args):
-    if args.require_clean:
-        _ensure_clean_tree(args.project_dir)
-    if args.dry_run:
-        result = build_assembly(
-            args.project_dir,
-            output_dir=args.output,
-            version=args.build_version or "",
-            branch=args.branch,
-            commit=args.commit,
-        )
-        report = _build_result_dict(result)
-        report.update(_dry_run_target(args))
-        _emit(report)
-        return 0
+def _write_report_file(path, payload):
+    """Write a UTF-8 JSON deploy report to path and stamp report-file into payload."""
+    report_path = Path(path).resolve()
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    payload["report-file"] = str(report_path)
+    report_path.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+        newline="",
+    )
+    return report_path
 
-    config = _config(args)
-    client = make_client(config)
-    app_id, app_id_source = _require_with_source(
-        args.app_id, config.app_id, i18n.t("cli.require.app-id-flag")
-    )
-    project_id, project_id_source = _require_with_source(
-        args.project_id, config.project_id, i18n.t("cli.require.project-id-flag")
-    )
-    # The name is resolved inside the same wait as the deploy itself: a server that is still
-    # starting refuses the listing behind the name just as it refuses the upload.
-    with server_wait(client, args.server_start_timeout, log=_progress):
-        # An application is addressed by its id or by its exact name, the way apps
-        # get/start/stop do: the name is what a person has in front of them, the id is what
-        # the API wants. A UUID passes through without a request.
-        app_id = client.resolve_app_id(app_id)
-        report = deploy_from_sources(
-            client,
-            app_id,
-            project_id,
-            project_dir=args.project_dir,
-            output_dir=args.output,
-            version=args.build_version or "",
-            branch=args.branch,
-            commit=args.commit,
-            app_id_source=app_id_source,
-            project_id_source=project_id_source,
-            allow_data_loss=args.allow_data_loss,
-            expected_app_name=args.expected_app_name or "",
-            expected_app_uri=args.expected_app_uri or "",
-            server_start_timeout=args.server_start_timeout,
-            log=_progress,
+
+def cmd_deploy(args):
+    report_dest = getattr(args, "report", None) or ""
+    log_lines: list[str] = []
+    target_info = None
+    # When --report is requested, progress lines go into the report log rather than stderr:
+    # in Windows PowerShell 5.1, any stderr output under `2>&1 | Out-File` turns into a
+    # NativeCommandError record even when the deploy succeeded.
+    log_fn = log_lines.append if report_dest else _progress
+    try:
+        if args.require_clean:
+            _ensure_clean_tree(args.project_dir)
+        if args.dry_run:
+            result = build_assembly(
+                args.project_dir,
+                output_dir=args.output,
+                version=args.build_version or "",
+                branch=args.branch,
+                commit=args.commit,
+            )
+            payload = _build_result_dict(result)
+            payload.update(_dry_run_target(args))
+            if report_dest:
+                _write_report_file(report_dest, payload)
+            _emit(payload)
+            return 0
+
+        config = _config(args)
+        client = make_client(config)
+        app_id, app_id_source = _require_with_source(
+            args.app_id, config.app_id, i18n.t("cli.require.app-id-flag")
         )
-    _emit(report.to_dict())
-    return 0 if report.ok else 1
+        project_id, project_id_source = _require_with_source(
+            args.project_id, config.project_id, i18n.t("cli.require.project-id-flag")
+        )
+        target_info = {
+            "app-id": app_id,
+            "app-name": "",
+            "app-id-source": app_id_source,
+            "project-id": project_id,
+            "project-id-source": project_id_source,
+            "base-url": getattr(config, "base_url", "") or None,
+            "env-file": args.env_file or None,
+        }
+        # The name is resolved inside the same wait as the deploy itself: a server that is still
+        # starting refuses the listing behind the name just as it refuses the upload.
+        with server_wait(client, args.server_start_timeout, log=log_fn):
+            # An application is addressed by its id or by its exact name, the way apps
+            # get/start/stop do: the name is what a person has in front of them, the id is what
+            # the API wants. A UUID passes through without a request.
+            app_id = client.resolve_app_id(app_id)
+            target_info["app-id"] = app_id
+            report = deploy_from_sources(
+                client,
+                app_id,
+                project_id,
+                project_dir=args.project_dir,
+                output_dir=args.output,
+                version=args.build_version or "",
+                branch=args.branch,
+                commit=args.commit,
+                app_id_source=app_id_source,
+                project_id_source=project_id_source,
+                allow_data_loss=args.allow_data_loss,
+                expected_app_name=args.expected_app_name or "",
+                expected_app_uri=args.expected_app_uri or "",
+                server_start_timeout=args.server_start_timeout,
+                env_file=args.env_file or "",
+                check_rollback_ready=bool(getattr(args, "check_rollback", False)),
+                rollback_archive=getattr(args, "rollback_archive", None) or "",
+                log=log_fn,
+            )
+        payload = report.to_dict()
+        if report_dest:
+            payload["log"] = list(log_lines)
+            _write_report_file(report_dest, payload)
+        _emit(payload)
+        return 0 if report.ok else 1
+    except (ApiError, ElemctlError, OSError) as error:
+        if report_dest:
+            failure_payload = {"ok": False, "log": list(log_lines), **_error_payload(error)}
+            if target_info is not None:
+                failure_payload["target"] = target_info
+            try:
+                _write_report_file(report_dest, failure_payload)
+            except OSError:
+                pass
+        raise
 
 
 def _user_list_id(client, args):
@@ -1516,7 +1615,23 @@ def cmd_dumps_get(args):
 
 def cmd_tasks_list(args):
     client = make_client(_config(args))
-    _emit(client.list_app_tasks(args.app_id or ""))
+    app_id = args.app_id or ""
+    if app_id:
+        resolver = getattr(client, "resolve_app_id", None)
+        if callable(resolver):
+            app_id = resolver(app_id)
+    tasks = client.list_app_tasks(app_id)
+    selected = select_app_tasks(
+        tasks,
+        since=getattr(args, "since", None) or "",
+        limit=getattr(args, "limit", 0),
+    )
+    items = selected["items"]
+    if getattr(args, "brief", False):
+        items = [brief_task(item) for item in items]
+    _emit(items)
+    if getattr(args, "limit", 0) > 0 and selected["total"] > selected["shown"]:
+        _progress(i18n.t("cli.tasks-list-truncated"))
     return 0
 
 
@@ -2061,6 +2176,8 @@ def _action_first_hint(parser, argv):
         if token in commands:
             actions = list(_choices_of(commands[token], "subcommand"))
             following = argv[index + 1] if index + 1 < len(argv) else ""
+            if token == "apps" and following == "tasks":
+                return i18n.t("cli.apps-tasks-hint")
             if not actions or not following.startswith("-"):
                 return ""
             if following in ("-h", "--help"):
@@ -2171,7 +2288,9 @@ def build_parser(discover=None):
     p.set_defaults(handler=cmd_token)
 
     # apps ----------------------------------------------------------------
-    apps = sub.add_parser("apps", help=i18n.t("cli.help.apps"))
+    apps = sub.add_parser(
+        "apps", help=i18n.t("cli.help.apps"), description=i18n.t("cli.help.apps-description")
+    )
     apps_sub = apps.add_subparsers(dest="subcommand", metavar=action, required=True)
 
     p = apps_sub.add_parser("list", help=i18n.t("cli.help.apps-list"))
@@ -2213,6 +2332,29 @@ def build_parser(discover=None):
     _add_app_ref(p)
     p.add_argument(
         "version_id", metavar="VERSION_ID", help=i18n.t("cli.help.arg.version-id-required")
+    )
+    p.add_argument(
+        "--check-rollback",
+        action="store_true",
+        help=i18n.t("cli.help.apps-apply-check-rollback"),
+    )
+    p.add_argument(
+        "--rollback-archive",
+        metavar="FILE",
+        help=i18n.t("cli.help.apps-apply-rollback-archive"),
+    )
+    p.add_argument(
+        "--restore-archive",
+        metavar="FILE",
+        help=i18n.t("cli.help.apps-apply-restore-archive"),
+    )
+    p.add_argument(
+        "--project-id",
+        help=i18n.t("cli.help.apps-apply-project-id"),
+    )
+    p.add_argument(
+        "--expected-commit",
+        help=i18n.t("cli.help.apps-apply-expected-commit"),
     )
     p.set_defaults(handler=cmd_apps_apply)
 
@@ -2377,6 +2519,21 @@ def build_parser(discover=None):
         default=SERVER_START_TIMEOUT,
         help=i18n.t("cli.help.deploy-server-start-timeout"),
     )
+    p.add_argument(
+        "--report",
+        metavar="FILE",
+        help=i18n.t("cli.help.deploy-report"),
+    )
+    p.add_argument(
+        "--check-rollback",
+        action="store_true",
+        help=i18n.t("cli.help.deploy-check-rollback"),
+    )
+    p.add_argument(
+        "--rollback-archive",
+        metavar="FILE",
+        help=i18n.t("cli.help.deploy-rollback-archive"),
+    )
     p.set_defaults(handler=cmd_deploy)
 
     # user-lists ------------------------------------------------------------
@@ -2511,6 +2668,11 @@ def build_parser(discover=None):
 
     p = tasks_sub.add_parser("list", help=i18n.t("cli.help.tasks-list"))
     p.add_argument("--app-id", help=i18n.t("cli.help.tasks-list-app-id"))
+    p.add_argument(
+        "--limit", type=int, default=5, help=i18n.t("cli.help.tasks-list-limit")
+    )
+    p.add_argument("--since", help=i18n.t("cli.help.tasks-list-since"))
+    p.add_argument("--brief", action="store_true", help=i18n.t("cli.help.tasks-list-brief"))
     p.set_defaults(handler=cmd_tasks_list)
 
     p = tasks_sub.add_parser("get-group", help=i18n.t("cli.help.tasks-get-group"))
