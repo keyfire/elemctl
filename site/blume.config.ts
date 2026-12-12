@@ -104,6 +104,11 @@ ym(110620738, "init", { clickmap: true, trackLinks: true, accurateTrackBounce: t
         icon: "plug",
       },
       {
+        label: "Devflowctl",
+        href: "https://docs.keyfire.ru/devflowctl/ru/",
+        icon: "workflow",
+      },
+      {
         label: "GitHub",
         href: "https://github.com/keyfire/elemctl",
         icon: "github",
