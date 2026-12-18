@@ -22,6 +22,16 @@ Run `python scripts/changelog-link.py <number>` to add the link and rebuild
 the generated site pages. This updates both language editions and their mirrors
 together.
 
+## 2026-12-19 – 0.56.0
+
+### Added
+
+- **Convert applications with `elemctl apps convert` and MCP `convert_app`.** After a server
+  upgrade, an application can stay in `NeedsConversion` and reject start requests until converted.
+  The new CLI command, `ElementClient.convert_app` method and `convert_app` MCP tool call
+  `POST /applications/{id}/status/convert`, accept a UUID or exact name, and wait for `Running`
+  or `Stopped` when `--wait` or `wait=true` is set.
+
 ## 2026-12-12 – 0.55.0
 
 ### Added
