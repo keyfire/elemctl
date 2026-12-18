@@ -111,7 +111,7 @@ INSTRUCTIONS = (
     "наибольший выданный номер, включая удаленные сборки. Версия архива может не сохраниться; "
     "назначенная версия и изменение номера указаны в assembly-version и renumbered отчета deploy. "
     "build_assembly, deploy, probe, probe_cleanup, apply_build, create_app, ensure_app, "
-    "delete_app и merge_branch могут выполняться минутами и блокируют MCP-вызов до завершения. "
+    "delete_app, convert_app и merge_branch могут выполняться минутами и блокируют MCP-вызов до завершения. "
     "Запускайте долгие операции CLI-командой elemctl в фоновом процессе агента, например через "
     "run_in_background; результат придет уведомлением. Для быстрых операций чтения используйте "
     "MCP-инструменты list_apps, get_app, find_app, list_builds и verify_deploy. По умолчанию "
@@ -599,6 +599,27 @@ def create_server(config=None, *, overrides=None, env_file=None):
         target = client(env_file)
         resolved = target.resolve_app_id(app_id)
         return target.stop_app(resolved) or {"ok": True, "app-id": resolved}
+
+    @server.tool()
+    def convert_app(
+        app_id: str,
+        wait: bool = False,
+        env_file: str = "",
+    ) -> dict:
+        """Конвертировать данные приложения после обновления сервера.
+
+        app_id - ид (UUID) либо точное имя приложения. При wait=True инструмент
+        ожидает завершения конвертации (перехода из NeedsConversion в Running
+        или Stopped) и возвращает карточку приложения; ожидание может занимать
+        минуты, поэтому для долгой конвертации используйте фоновую CLI-команду
+        elemctl apps convert --wait.
+        """
+        target = client(env_file)
+        resolved = target.resolve_app_id(app_id)
+        response = target.convert_app(resolved)
+        if wait:
+            return target.wait_app_converted(resolved)
+        return response or {"ok": True, "app-id": resolved}
 
     @server.tool()
     def debug_info(app_id: str, env_file: str = "") -> dict:

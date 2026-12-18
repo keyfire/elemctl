@@ -372,6 +372,7 @@ claude mcp add elemctl -- elemctl mcp
 | `ensure_app` | Создать приложение по имени, если его нет. Для существующего приложения возвращается `created: false`; `verify` проверяет примененную сборку. |
 | `start_app` | Запустить приложение. |
 | `stop_app` | Остановить приложение. |
+| `convert_app` | Конвертировать данные приложения после обновления сервера. При `wait=true` инструмент ждет выхода из `NeedsConversion` в `Running` или `Stopped`. |
 | `delete_app` | Удалить приложение и его данные без возможности отмены. При повторном создании URL изменится. |
 | `list_app_tasks` | Получить задачи приложений, сначала новые, с необязательными параметрами `app_id`, `limit`, `since` и `full`. |
 | `debug_info` | Получить `debug-token` и `debug-address` для отладки. На сервере должна быть включена отладка. |
@@ -448,7 +449,7 @@ claude mcp add elemctl -- elemctl mcp
 `get_build` возвращает одну полную карточку. Метод Console API адресуется версией
 сборки. Если передан ид, версия предварительно определяется по списку сборок.
 
-`get_app`, `delete_app`, `start_app`, `stop_app`, `debug_info`, `verify_deploy`,
+`get_app`, `delete_app`, `start_app`, `stop_app`, `convert_app`, `debug_info`, `verify_deploy`,
 `deploy`, `apply_build` и `list_app_tasks` принимают ид приложения (UUID) или точное имя.
 Значение, не похожее на UUID, ищется в списке. При нескольких совпадениях возвращается
 ошибка.

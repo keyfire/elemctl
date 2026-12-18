@@ -338,6 +338,7 @@ The server reads connection credentials from the same `ELEMENT_*` variables / `.
 | `ensure_app` | Create an application by name if it does not exist. Returns `created: false` for an existing application; `verify` checks the applied build. |
 | `start_app` | Start an application. |
 | `stop_app` | Stop an application. |
+| `convert_app` | Convert application data after a server upgrade. Set `wait=true` to wait until the application leaves `NeedsConversion` for `Running` or `Stopped`. |
 | `delete_app` | Permanently delete an application and its data. Recreating it produces a different URL. |
 | `list_app_tasks` | List application tasks, newest first, with optional `app_id`, `limit`, `since` and `full` parameters. |
 | `debug_info` | Get `debug-token` and `debug-address` for debugging. Debugging must be enabled on the server. |
@@ -411,7 +412,7 @@ manually, and `summary` identifies a gap in their numbers as a deletion.
 `get_build` returns one complete card. The Console API method is addressed by
 build version. When an id is supplied, the version is first resolved through the build list.
 
-`get_app`, `delete_app`, `start_app`, `stop_app`, `debug_info`, `verify_deploy`,
+`get_app`, `delete_app`, `start_app`, `stop_app`, `convert_app`, `debug_info`, `verify_deploy`,
 `deploy`, `apply_build` and `list_app_tasks` accept an application id (UUID) or exact
 name. A value that is not UUID-shaped is looked up in the list. Multiple matches produce
 an error.

@@ -69,6 +69,7 @@ STOP_TIMEOUT = 180.0
 START_TIMEOUT = 300.0
 READY_TIMEOUT = 600.0
 DELETE_TIMEOUT = 180.0
+CONVERT_TIMEOUT = 600.0
 
 # How long a wait for a status puts up with UNKNOWN in a row before it stops. An application
 # without its database stays UNKNOWN for good, and a deploy on one used to wait the whole
@@ -1518,6 +1519,15 @@ class ElementClient:
         """Stop the application."""
         return self._api("PUT", f"/applications/{app_id}/status/stop")
 
+    def convert_app(self, app_id):
+        """Convert application data to the current server version.
+
+        Calls POST /applications/{app_id}/status/convert with an empty body.
+        After a server upgrade an application can stay in NeedsConversion and
+        reject start requests until conversion completes.
+        """
+        return self._api("POST", f"/applications/{app_id}/status/convert")
+
     # -- users of an application and their access by a token -------------------
 
     def list_app_users(self, app_id):
@@ -2631,6 +2641,30 @@ class ElementClient:
             if error.status == 404:
                 return True
             raise
+
+    def wait_app_converted(
+        self,
+        app_id,
+        *,
+        timeout=CONVERT_TIMEOUT,
+        poll=POLL_INTERVAL,
+        log=None,
+        unknown_timeout=UNKNOWN_TIMEOUT,
+    ):
+        """Wait until application conversion finishes with a ready status.
+
+        Polls until the application leaves NeedsConversion and any transitional
+        status for Running or Stopped. Error and a prolonged UNKNOWN streak end
+        the wait with ApiError, as in wait_app_status.
+        """
+        return self.wait_app_status(
+            app_id,
+            {"Running", "Stopped"},
+            timeout=timeout,
+            poll=poll,
+            log=log,
+            unknown_timeout=unknown_timeout,
+        )
 
     def ensure_running(self, app_id, *, log=None):
         """Bring the application to the Running status after a build has been applied.

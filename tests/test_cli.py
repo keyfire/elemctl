@@ -2620,3 +2620,68 @@ def test_select_app_tasks_rejects_negative_limit_and_preserves_tie_order(monkeyp
     rc = cli.main(["tasks", "list", "--limit", "-3"])
     assert rc == 1
     assert "-3" in json.loads(capsys.readouterr().err)["error"]
+
+
+def test_apps_convert_resolves_name_and_emits_ok(monkeypatch, capsys):
+    calls = []
+
+    class FakeClient:
+        def resolve_app_id(self, value):
+            calls.append(("resolve", value))
+            return "app-uuid"
+
+        def convert_app(self, app_id):
+            calls.append(("convert", app_id))
+            return None
+
+    monkeypatch.setattr(cli, "make_client", lambda config: FakeClient())
+
+    rc = cli.main(["apps", "convert", "crm-dev"])
+    assert rc == 0
+    assert json.loads(capsys.readouterr().out) == {"ok": True, "app-id": "app-uuid"}
+    assert calls == [("resolve", "crm-dev"), ("convert", "app-uuid")]
+
+
+def test_apps_convert_accepts_option_and_wait(monkeypatch, capsys):
+    calls = []
+
+    class FakeClient:
+        def resolve_app_id(self, value):
+            calls.append(("resolve", value))
+            return "app-uuid"
+
+        def convert_app(self, app_id):
+            calls.append(("convert", app_id))
+            return None
+
+        def wait_app_converted(self, app_id, log=None):
+            calls.append(("wait", app_id))
+            if log:
+                log("waiting...")
+            return {"id": app_id, "status": "Stopped"}
+
+    monkeypatch.setattr(cli, "make_client", lambda config: FakeClient())
+
+    rc = cli.main(["apps", "convert", "--app-id", "crm-dev", "--wait"])
+    assert rc == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == {"id": "app-uuid", "status": "Stopped"}
+    assert "waiting..." in captured.err
+    assert calls == [("resolve", "crm-dev"), ("convert", "app-uuid"), ("wait", "app-uuid")]
+
+
+def test_apps_convert_surfaces_api_error(monkeypatch, capsys):
+    from elemctl.errors import ApiError
+
+    class FakeClient:
+        def resolve_app_id(self, value):
+            return "app-uuid"
+
+        def convert_app(self, app_id):
+            raise ApiError("HTTP 500: conversion rejected", status=500)
+
+    monkeypatch.setattr(cli, "make_client", lambda config: FakeClient())
+
+    rc = cli.main(["apps", "convert", "crm-dev"])
+    assert rc == 1
+    assert "conversion rejected" in json.loads(capsys.readouterr().err)["error"]

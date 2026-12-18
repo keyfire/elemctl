@@ -794,6 +794,20 @@ def cmd_apps_stop(args):
     return 0
 
 
+def cmd_apps_convert(args):
+    config = _config(args)
+    client = make_client(config)
+    app_id = _require(_app_ref(args), config.app_id, i18n.t("cli.require.app-id-arg"))
+    app_id = client.resolve_app_id(app_id)
+    response = client.convert_app(app_id)
+    if args.wait:
+        card = client.wait_app_converted(app_id, log=_progress)
+        _emit(card)
+        return 0
+    _emit(response if response is not None else {"ok": True, "app-id": app_id})
+    return 0
+
+
 def cmd_apps_users(args):
     """Who is connected to an application: the users GET /applications/{id}/users lists.
 
@@ -2369,6 +2383,11 @@ def build_parser(discover=None):
     p = apps_sub.add_parser("stop", help=i18n.t("cli.help.apps-stop"))
     _add_app_ref(p)
     p.set_defaults(handler=cmd_apps_stop)
+
+    p = apps_sub.add_parser("convert", help=i18n.t("cli.help.apps-convert"))
+    _add_app_ref(p)
+    p.add_argument("--wait", action="store_true", help=i18n.t("cli.help.apps-convert-wait"))
+    p.set_defaults(handler=cmd_apps_convert)
 
     p = apps_sub.add_parser("debug", help=i18n.t("cli.help.apps-debug"))
     _add_app_ref(p)

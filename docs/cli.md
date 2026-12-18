@@ -97,6 +97,7 @@ usage: elemctl apps [-h] action ...
 | `delete` | delete an application (irreversible; the URL changes on re-creation) |
 | `start` | start an application |
 | `stop` | stop an application |
+| `convert` | convert application data after a server upgrade |
 | `debug` | data for a debug session (debug-token, debug-address) |
 | `users` | application users: user list, id, presentation, administrator and token-access flags; the Console API does not return a login |
 | `token-access` | a user's access to the HTTP services of the application by a token: show or switch it (without it a call of a service with a token gets a 500 "Token access is denied") |
@@ -308,6 +309,26 @@ usage: elemctl apps stop [-h] [--app-id APP_ID] [APP_ID]
 |---|---|
 | `-h, --help` | show this help message and exit |
 | `--app-id APP_ID` | the same application as an option: deploy and apps ensure take this form only |
+
+### `elemctl apps convert`
+
+```bash
+usage: elemctl apps convert [-h] [--app-id APP_ID] [--wait] [APP_ID]
+```
+
+**Arguments**
+
+| Option | Description |
+|---|---|
+| `APP_ID` | the application id (UUID) or its exact name (default: ELEMENT_APP_ID) |
+
+**Options**
+
+| Option | Description |
+|---|---|
+| `-h, --help` | show this help message and exit |
+| `--app-id APP_ID` | the same application as an option: deploy and apps ensure take this form only |
+| `--wait` | wait until conversion finishes (leaving NeedsConversion for Running or Stopped) |
 
 ### `elemctl apps debug`
 

@@ -101,6 +101,7 @@ Other 401 responses trigger one token refresh and one retry.
 - `DELETE /applications/{id}` – delete.
 - `PUT /applications/{id}/status/start` – start.
 - `PUT /applications/{id}/status/stop` – stop.
+- `POST /applications/{id}/status/convert` – convert application data after a server upgrade (empty request body).
 - `POST /applications/{id}/actions/debug` – data for a debug session (`ApplicationDebugInfo`: `{"debug-token": ..., "debug-address": ...}`). The request body
   is empty; requires debugging enabled on the server (`config/debug.yml` `enabled: true`).
 - `POST /applications/{id}/project/update` – apply a build to the application. Body: `{"source": {"type": "repository", "image-id": "<build id>"}}` or `{"source": {"type": "repository", "project-id": "<id>", "assembly-version": "<version>"}}`
@@ -677,6 +678,7 @@ Commands, with the significant flags in parentheses:
   --tech-version --no-dev-mode --wait --verify --no-verify --apply]`,
   `apps apply [APP_ID] VERSION_ID`,
   `apps delete APP_ID`, `apps start [APP_ID]`, `apps stop [APP_ID]`,
+  `apps convert [APP_ID] [--wait]`,
   `apps users [APP_ID]`, `apps token-access APP_ID [--user --enable --disable]`,
   `apps export [APP_ID] [--output]`, `apps export-extension [APP_ID] EXTENSION [--output]`.
   - `apps list --name` filters by a case-insensitive name substring, and it does so on the client
@@ -692,7 +694,7 @@ Commands, with the significant flags in parentheses:
   - `apps get` adds `applied-build` to the card: the brief card of the build the application
     runs, with its branch and commit from the build card or from the local registry of uploads,
     in the shape `builds list --brief` prints. It is null when the card names no applied build.
-  - `APP_ID` of `apps get`, `delete`, `start`, `stop`,
+  - `APP_ID` of `apps get`, `delete`, `start`, `stop`, `convert`,
     `debug` and `users` is the application id (UUID) or its exact name. A value
     that is not a UUID is resolved through the list by an exact case-insensitive match, and
     deleted applications do not count. No match is an error, and several matches are an error
@@ -1219,6 +1221,9 @@ reason in `wait-error`; `ensure_app` returns `applied: null`. Both tools return 
 with the same sign-in information as the CLI (section 6.11), included in the JSON response.
 
 - `start_app(app_id)` and `stop_app(app_id)` start and stop an application.
+  `convert_app(app_id, wait=False)` converts application data after a server upgrade
+  and optionally waits until the application leaves `NeedsConversion` for `Running` or
+  `Stopped`.
   `debug_info(app_id)` returns session data; debugging must be enabled on the server.
 
 - `debug_adapter()` –
@@ -1227,7 +1232,7 @@ with the same sign-in information as the CLI (section 6.11), included in the JSO
 
 - `delete_app(app_id)` deletes an application; its docstring warns that this is irreversible
   and changes its URL. `list_spaces()` lists spaces. In `get_app`/`delete_app`/`start_app`/
-  `stop_app`/`debug_info`/`verify_deploy`/`deploy`/`apply_build`/`list_app_tasks`, `app_id`
+  `stop_app`/`convert_app`/`debug_info`/`verify_deploy`/`deploy`/`apply_build`/`list_app_tasks`, `app_id`
   is a UUID or an exact application name, resolved as in CLI.
 
 - `list_projects(name="", include_deleted=False)` – the filters of `projects list` (section 7).

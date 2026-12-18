@@ -1254,3 +1254,95 @@ def test_list_projects_combines_the_name_filter_with_include_deleted(api):
     projects = client.list_projects(name="crm", include_deleted=True)
 
     assert [project["id"] for project in projects] == ["p1", "p2", "p3"]
+
+
+# -- application conversion ------------------------------------------------------
+
+
+def test_convert_app_sends_empty_post(api):
+    client, transport = api
+    transport.add("POST", f"{API}/applications/app-1/status/convert", None, status=204)
+
+    result = client.convert_app("app-1")
+
+    assert result is None
+    calls = transport.calls_to("POST", f"{API}/applications/app-1/status/convert")
+    assert len(calls) == 1
+    assert calls[0]["data"] in (None, b"")
+
+
+def test_convert_app_propagates_api_error(api):
+    client, transport = api
+    transport.add(
+        "POST",
+        f"{API}/applications/app-1/status/convert",
+        {"message": "application is busy"},
+        status=409,
+    )
+
+    with pytest.raises(ApiError) as excinfo:
+        client.convert_app("app-1")
+
+    assert excinfo.value.status == 409
+    assert "application is busy" in str(excinfo.value)
+
+
+def test_wait_app_converted_waits_out_needs_conversion_to_stopped(api):
+    client, transport = api
+    clock = _Clock()
+    client._clock = clock
+    client._sleep = clock.sleep
+    logs = []
+    for status in ("NeedsConversion", "Converting", "Stopped"):
+        transport.add("GET", f"{API}/applications/app-1", {"id": "app-1", "status": status})
+
+    card = client.wait_app_converted("app-1", log=logs.append)
+
+    assert card == {"id": "app-1", "status": "Stopped"}
+    assert clock.now == 20
+    assert any("NeedsConversion" in line for line in logs)
+    assert any("Converting" in line for line in logs)
+
+
+def test_wait_app_converted_accepts_running_status(api):
+    client, transport = api
+    clock = _Clock()
+    client._clock = clock
+    client._sleep = clock.sleep
+    transport.add("GET", f"{API}/applications/app-1", {"id": "app-1", "status": "NeedsConversion"})
+    transport.add("GET", f"{API}/applications/app-1", {"id": "app-1", "status": "Running"})
+
+    card = client.wait_app_converted("app-1")
+
+    assert card == {"id": "app-1", "status": "Running"}
+    assert clock.now == 10
+
+
+def test_wait_app_converted_stops_immediately_on_error(api):
+    client, transport = api
+    client._sleep = lambda seconds: pytest.fail("waiting should stop on Error")
+    transport.add("GET", f"{API}/applications/app-1", _error_card())
+    transport.add("GET", f"{API}/tasks/application-tasks", [_failed_compile_task()])
+
+    with pytest.raises(ApiError) as excinfo:
+        client.wait_app_converted("app-1")
+
+    assert "Error" in str(excinfo.value)
+    assert "[10:5]" in str(excinfo.value)
+
+
+def test_wait_app_converted_times_out_in_needs_conversion(api):
+    client, transport = api
+    clock = _Clock()
+    client._clock = clock
+    client._sleep = clock.sleep
+    for _ in range(4):
+        transport.add(
+            "GET", f"{API}/applications/app-1", {"id": "app-1", "status": "NeedsConversion"}
+        )
+
+    with pytest.raises(ApiError) as excinfo:
+        client.wait_app_converted("app-1", timeout=20, poll=10)
+
+    assert "NeedsConversion" in str(excinfo.value)
+    assert "Running/Stopped" in str(excinfo.value)

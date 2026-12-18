@@ -41,6 +41,7 @@ before renewing a token and reports an unsupported method rather than a sign-in 
 - `DELETE /applications/{id}` – delete.
 - `PUT /applications/{id}/status/start` – start.
 - `PUT /applications/{id}/status/stop` – stop.
+- `POST /applications/{id}/status/convert` – convert application data after a server upgrade (empty request body).
 - `POST /applications/{id}/actions/debug` – data for a debug session (`ApplicationDebugInfo`: `{"debug-token": ..., "debug-address": ...}`). The request body
   is empty; requires debugging enabled on the server (`config/debug.yml` `enabled: true`).
 - `POST /applications/{id}/project/update` – apply a build to the application. Body: `{"source": {"type": "repository", "image-id": "<build id>"}}` or `{"source": {"type": "repository", "project-id": "<id>", "assembly-version": "<version>"}}`

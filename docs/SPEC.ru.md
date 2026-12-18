@@ -102,6 +102,7 @@ Python-пакет `elemctl` состоит из трех слоев поверх
 - `DELETE /applications/{id}` - удалить.
 - `PUT /applications/{id}/status/start` - запустить.
 - `PUT /applications/{id}/status/stop` - остановить.
+- `POST /applications/{id}/status/convert` – конвертировать данные приложения после обновления сервера (тело запроса пустое).
 - `POST /applications/{id}/actions/debug` - данные для сессии отладки
   (`ApplicationDebugInfo`: `{"debug-token": ..., "debug-address": ...}`).
   Тело запроса пустое; требует включенной отладки на сервере
@@ -718,6 +719,7 @@ argparse, и называет ключ и оба значения. Раньше 
   --tech-version --no-dev-mode --wait --verify --no-verify --apply]`,
   `apps apply [APP_ID] VERSION_ID`,
   `apps delete APP_ID`, `apps start [APP_ID]`, `apps stop [APP_ID]`,
+  `apps convert [APP_ID] [--wait]`,
   `apps users [APP_ID]`, `apps token-access APP_ID [--user --enable --disable]`,
   `apps export [APP_ID] [--output]`, `apps export-extension [APP_ID] EXTENSION [--output]`.
   - `apps list --name` фильтрует по подстроке имени без учета регистра и делает
@@ -735,7 +737,7 @@ argparse, и называет ключ и оба значения. Раньше 
     либо из локального реестра загрузок, в том же виде, что печатает
     `builds list --brief`. Когда карточка примененной сборки не называет, поле
     равно null.
-  - `APP_ID` у `apps get`, `delete`, `start`, `stop`, `debug` и `users` - это ид
+  - `APP_ID` у `apps get`, `delete`, `start`, `stop`, `convert`, `debug` и `users` - это ид
     приложения (UUID) либо его точное имя. Значение, не похожее на UUID,
     разрешается по списку точным совпадением без учета регистра, причем
     удаленные приложения не в счет. Нет совпадений - ошибка. Несколько
@@ -1306,6 +1308,8 @@ argparse, и называет ключ и оба значения. Раньше 
 в том же формате, что CLI. Пояснение включается в JSON, доступный агенту.
 
 - `start_app(app_id)` и `stop_app(app_id)` – запуск и остановка.
+- `convert_app(app_id, wait=False)` – конвертация данных приложения после обновления
+  сервера; при `wait=True` ждет перехода из `NeedsConversion` в `Running` или `Stopped`.
 - `debug_info(app_id)` – данные сессии отладки. На сервере должна быть включена
   отладка.
 - `debug_adapter()` – путь к адаптеру отладки 1С:Элемента из плагина (п. 10).
@@ -1313,7 +1317,7 @@ argparse, и называет ключ и оба значения. Раньше 
 - `delete_app(app_id)` – удаление. Описание должно предупреждать о необратимости
   и смене URL при повторном создании.
 
-В `get_app`/`delete_app`/`start_app`/`stop_app`/`debug_info`/`verify_deploy`/`deploy`/`apply_build`/`list_app_tasks` параметр `app_id`
+В `get_app`/`delete_app`/`start_app`/`stop_app`/`convert_app`/`debug_info`/`verify_deploy`/`deploy`/`apply_build`/`list_app_tasks` параметр `app_id`
 принимает UUID или точное имя приложения. Определение по имени работает как в CLI.
 
 - `list_spaces()` – список пространств.

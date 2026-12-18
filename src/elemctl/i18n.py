@@ -2115,6 +2115,14 @@ MESSAGES = {
         "ru": "остановить приложение",
         "en": "stop an application",
     },
+    "cli.help.apps-convert": {
+        "ru": "конвертировать данные приложения после обновления сервера",
+        "en": "convert application data after a server upgrade",
+    },
+    "cli.help.apps-convert-wait": {
+        "ru": "дождаться завершения конвертации (выхода из NeedsConversion в Running или Stopped)",
+        "en": "wait until conversion finishes (leaving NeedsConversion for Running or Stopped)",
+    },
     "cli.help.apps-debug": {
         "ru": "данные для сессии отладки (debug-token, debug-address)",
         "en": "data for a debug session (debug-token, debug-address)",

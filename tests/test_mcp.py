@@ -34,6 +34,7 @@ EXPECTED_TOOLS = {
     "ensure_app",
     "start_app",
     "stop_app",
+    "convert_app",
     "debug_info",
     "debug_adapter",
     "delete_app",
@@ -336,7 +337,7 @@ def test_app_tools_accept_name_in_docstring():
     server = create_server()
     tools = asyncio.run(server.list_tools())
     by_name = {tool.name: tool for tool in tools}
-    for name in ("get_app", "delete_app", "start_app", "stop_app", "debug_info"):
+    for name in ("get_app", "delete_app", "start_app", "stop_app", "convert_app", "debug_info"):
         description = by_name[name].description or ""
         assert "имя" in description, name
 
@@ -977,6 +978,7 @@ EXPECTED_TOOL_PARAMETERS = {
     ),
     "build_assembly": ("output_dir project_dir version", ""),
     "configure_user_list": ("app_id env_file list_id password_login self_registration", ""),
+    "convert_app": ("app_id env_file wait", "app_id"),
     "create_app": (
         "development_mode env_file name project_id space_id verify version_id", "name"
     ),
@@ -2188,6 +2190,10 @@ def test_core_tools_coerce_integer_ids_to_strings(monkeypatch):
             calls.append(("stop_app", app_id, type(app_id)))
             return {"ok": True, "app-id": app_id}
 
+        def convert_app(self, app_id):
+            calls.append(("convert_app", app_id, type(app_id)))
+            return {"ok": True, "app-id": app_id}
+
         def delete_app(self, app_id):
             calls.append(("delete_app", app_id, type(app_id)))
             return {"deleted": True, "app-id": app_id}
@@ -2202,6 +2208,7 @@ def test_core_tools_coerce_integer_ids_to_strings(monkeypatch):
     asyncio.run(server.call_tool("get_app", {"app_id": 5209}))
     asyncio.run(server.call_tool("start_app", {"app_id": 5209}))
     asyncio.run(server.call_tool("stop_app", {"app_id": 5209}))
+    asyncio.run(server.call_tool("convert_app", {"app_id": 5209}))
     asyncio.run(server.call_tool("delete_app", {"app_id": 5209}))
     asyncio.run(server.call_tool("get_build", {"project_id": 101, "version": 42}))
     asyncio.run(server.call_tool("verify_deploy", {
@@ -2214,6 +2221,7 @@ def test_core_tools_coerce_integer_ids_to_strings(monkeypatch):
     assert ("resolve_app_id", "5209", str) in calls
     assert ("start_app", "5209", str) in calls
     assert ("stop_app", "5209", str) in calls
+    assert ("convert_app", "5209", str) in calls
     assert ("delete_app", "5209", str) in calls
     assert ("get_assembly", "101", str, "42", str) in calls
     assert verify_calls[0][0] == "5209"
@@ -3090,3 +3098,64 @@ def test_mcp_deploy_resolves_name_inside_server_wait(monkeypatch, project_factor
     assert payload["ok"] is True
     assert payload["app-id"] == "app-uuid-from-wait"
     assert in_wait_at_resolve == [True]
+
+
+def test_mcp_convert_app_resolves_name_and_returns_ok(monkeypatch):
+    calls = []
+
+    class FakeClient:
+        def resolve_app_id(self, value):
+            calls.append(("resolve", value))
+            return "app-uuid"
+
+        def convert_app(self, app_id):
+            calls.append(("convert", app_id))
+            return None
+
+    server = _server_on(monkeypatch, FakeClient())
+
+    result = asyncio.run(server.call_tool("convert_app", {"app_id": "crm-dev"}))
+    payload = json.loads(call_result_content(result)[0].text)
+    assert payload == {"ok": True, "app-id": "app-uuid"}
+    assert calls == [("resolve", "crm-dev"), ("convert", "app-uuid")]
+
+
+def test_mcp_convert_app_waits_when_wait_is_true(monkeypatch):
+    calls = []
+
+    class FakeClient:
+        def resolve_app_id(self, value):
+            calls.append(("resolve", value))
+            return "app-uuid"
+
+        def convert_app(self, app_id):
+            calls.append(("convert", app_id))
+            return None
+
+        def wait_app_converted(self, app_id):
+            calls.append(("wait", app_id))
+            return {"id": app_id, "status": "Running"}
+
+    server = _server_on(monkeypatch, FakeClient())
+
+    result = asyncio.run(server.call_tool("convert_app", {"app_id": "crm-dev", "wait": True}))
+    payload = json.loads(call_result_content(result)[0].text)
+    assert payload == {"id": "app-uuid", "status": "Running"}
+    assert calls == [("resolve", "crm-dev"), ("convert", "app-uuid"), ("wait", "app-uuid")]
+
+
+def test_mcp_convert_app_surfaces_api_error(monkeypatch):
+    from elemctl.errors import ApiError
+
+    class FakeClient:
+        def resolve_app_id(self, value):
+            return "app-uuid"
+
+        def convert_app(self, app_id):
+            raise ApiError("HTTP 500: conversion failed", status=500)
+
+    server = _server_on(monkeypatch, FakeClient())
+
+    with pytest.raises(Exception) as excinfo:
+        asyncio.run(server.call_tool("convert_app", {"app_id": "crm-dev"}))
+    assert "conversion failed" in _root_elemctl_error_message(excinfo.value)

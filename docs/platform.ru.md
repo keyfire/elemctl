@@ -42,6 +42,7 @@ sidebar:
 - `DELETE /applications/{id}` - удалить.
 - `PUT /applications/{id}/status/start` - запустить.
 - `PUT /applications/{id}/status/stop` - остановить.
+- `POST /applications/{id}/status/convert` – конвертировать данные приложения после обновления сервера (тело запроса пустое).
 - `POST /applications/{id}/actions/debug` - данные для сессии отладки
   (`ApplicationDebugInfo`: `{"debug-token": ..., "debug-address": ...}`).
   Тело запроса пустое; требует включенной отладки на сервере
